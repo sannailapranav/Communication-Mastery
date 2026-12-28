@@ -205,11 +205,11 @@ export const rateLimitAiGeneration = createRateLimiter({
   errorMessage: 'Scenario generation rate limit reached. Please wait a few seconds before requesting another drill.'
 });
 
-// 3. Mentor Converse / Normal AI Chat: max 35 messages per minute, 800ms debounce gap
+// 3. Mentor Converse / Normal AI Chat: max 60 messages per minute, 0ms debounce gap for smooth conversational flow
 export const rateLimitMentorConverse = createRateLimiter({
   windowMs: 60 * 1000,
-  maxRequests: 35,
-  debounceMs: 800,
+  maxRequests: 60,
+  debounceMs: 0,
   name: 'mentor-chat',
   errorMessage: 'Chat rate limit reached. Please wait a moment before sending another message.'
 });

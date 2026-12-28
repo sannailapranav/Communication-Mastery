@@ -1,632 +1,761 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  ArrowLeft,
+  X,
   ArrowRight,
-  Check,
-  Mic,
-  MicOff,
-  Sparkles,
-  ChevronRight,
-  AlertCircle,
-  MessageSquare,
-  Volume2,
-  VolumeX,
   CheckCircle2,
   XCircle,
-  Lightbulb,
-  HelpCircle,
-  BookOpen,
+  AlertCircle,
+  Languages,
   Lock,
-  RotateCw
+  ChevronRight,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+  MessageSquare
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useJourney } from '../../context/JourneyContext';
-import { JOURNEY_LEVELS, getStageForLevel } from '../../data/journeyCurriculum';
-import { voiceService } from '../../services/voiceService';
+import { useUserSettings } from '../../context/UserSettingsContext';
+import { JOURNEY_LEVELS } from '../../data/journeyCurriculum';
 import { sound } from '../../services/soundEngine';
-import { api } from '../../services/api';
-import { DynamicAIExercise } from '../../types';
-import { NormalAIContextDrawer } from '../normal_ai/NormalAIContextDrawer';
-import { QuestionTranslator } from '../common/QuestionTranslator';
-import { LessonGuidanceMarquee } from './LessonGuidanceMarquee';
+import { buildLearnCardData } from './lessonCardBuilder';
+import {
+  buildLessonExercises,
+  ChoiceOption,
+  FillBlankExercise,
+  BuildReplyExercise
+} from './lessonGameBuilder';
+import {
+  buildCardTranslationCacheKey,
+  getCachedCardTranslation,
+  translateLearnCard,
+  translatePracticeExercise,
+  TranslatedCardData,
+  TranslatedLearnCard,
+  TranslatedChoiceExercise,
+  TranslatedFillBlankExercise,
+  TranslatedBuildReplyExercise
+} from './lessonTranslator';
 
 interface MasteryLessonPlayerProps {
   levelNumber: number;
   onBackToMap: () => void;
   onAdvanceToNextLevel: (nextLevelNumber: number) => void;
+  onPracticeWithAI?: (prompt: string) => void;
 }
 
-type SceneStage =
-  | 'FRAMEWORK'   // Section 1: Visual framework diagram, formula, why it works
-  | 'EXAMPLES'    // Section 2: Weak answer vs Strong answer contrast
-  | 'MISTAKES'    // Section 3: Execution traps & Key principle
-  | 'CHALLENGE'   // Section 4: Practice challenge / user response area
-  | 'COMPLETE';   // Section 5: Mastery confirmed -> TALK TO AI / NEXT
+type LessonPhase = 'learn' | 'practice' | 'complete';
 
-interface ExerciseEvaluation {
-  score: number;
-  clarityRating: 'High' | 'Good' | 'Needs Work';
-  structureRating: 'Strong' | 'Developing' | 'Needs Structure';
-  summary: string;
-  strengths: string[];
-  improvements: string[];
-  betterVersion: string;
-  answeredQuestion: boolean;
-  usedReason: boolean;
-  usedExample: boolean;
+const TOTAL_EXERCISES = 6;
+const XP_PER_LESSON = 120;
+
+interface SavedLessonProgress {
+  levelId: number;
+  phase: 'learn' | 'practice';
+  stepIndex: number;
+  completedExerciseIndices: number[];
+  streak: number;
+  firstTryCount: number;
+  updatedAt: number;
+}
+
+function getLessonProgressStorageKey(levelId: number): string {
+  return `infirien_lesson_progress_${levelId}`;
+}
+
+function loadSavedLessonProgress(levelId: number): SavedLessonProgress | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(getLessonProgressStorageKey(levelId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedLessonProgress>;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed.levelId !== levelId ||
+      parsed.phase !== 'practice' ||
+      typeof parsed.stepIndex !== 'number' ||
+      !Number.isInteger(parsed.stepIndex) ||
+      parsed.stepIndex < 0 ||
+      parsed.stepIndex >= TOTAL_EXERCISES
+    ) {
+      return null;
+    }
+
+    const completedExerciseIndices = Array.isArray(parsed.completedExerciseIndices)
+      ? Array.from(
+          new Set(
+            parsed.completedExerciseIndices.filter(
+              (idx): idx is number =>
+                typeof idx === 'number' &&
+                Number.isInteger(idx) &&
+                idx >= 0 &&
+                idx < TOTAL_EXERCISES
+            )
+          )
+        ).sort((a, b) => a - b)
+      : [];
+
+    const streak =
+      typeof parsed.streak === 'number' && Number.isInteger(parsed.streak) && parsed.streak >= 0
+        ? Math.min(TOTAL_EXERCISES, parsed.streak)
+        : 0;
+
+    const firstTryCount =
+      typeof parsed.firstTryCount === 'number' &&
+      Number.isInteger(parsed.firstTryCount) &&
+      parsed.firstTryCount >= 0
+        ? Math.min(TOTAL_EXERCISES, parsed.firstTryCount)
+        : 0;
+
+    return {
+      levelId,
+      phase: 'practice',
+      stepIndex: parsed.stepIndex,
+      completedExerciseIndices,
+      streak,
+      firstTryCount,
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now()
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveLessonProgress(progress: SavedLessonProgress): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      getLessonProgressStorageKey(progress.levelId),
+      JSON.stringify(progress)
+    );
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+function clearSavedLessonProgress(levelId: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(getLessonProgressStorageKey(levelId));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function triggerHaptic(type: 'tap' | 'success' | 'error') {
+  if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
+  try {
+    if (type === 'tap') navigator.vibrate(10);
+    else if (type === 'success') navigator.vibrate([16, 35, 24]);
+    else navigator.vibrate([22, 24, 22]);
+  } catch {
+    // Ignore restricted haptic contexts
+  }
 }
 
 export const MasteryLessonPlayer: React.FC<MasteryLessonPlayerProps> = ({
   levelNumber,
   onBackToMap,
-  onAdvanceToNextLevel
+  onAdvanceToNextLevel,
+  onPracticeWithAI
 }) => {
   const { user } = useAuth();
+  const { settings, triggerConfetti } = useUserSettings();
   const {
     activeLevelData,
     levelLoadError,
     isLoading,
     loadLevel,
     startLevel,
-    completeLevel,
-    evaluateReflections,
-    generateAIExercise
+    completeLevel
   } = useJourney();
 
-  const [scene, setScene] = useState<SceneStage>('FRAMEWORK');
-  const [typedResponse, setTypedResponse] = useState<string>('');
-  const [isRecording, setIsRecording] = useState<boolean>(false);
-  const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
-  const [isCompletingLevel, setIsCompletingLevel] = useState<boolean>(false);
-  const [evaluationFeedback, setEvaluationFeedback] = useState<ExerciseEvaluation | null>(null);
+  const initialSavedProgress = useMemo(
+    () => loadSavedLessonProgress(levelNumber),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
 
-  // Dynamic AI Exercises state (3 Mandatory sequential exercises + Infinite Practice)
-  const [exerciseIndex, setExerciseIndex] = useState<number>(1);
-  const totalMandatory = 3;
-  const [currentExercise, setCurrentExercise] = useState<DynamicAIExercise | null>(null);
-  const [isGeneratingExercise, setIsGeneratingExercise] = useState<boolean>(false);
-  const [generationError, setGenerationError] = useState<string | null>(null);
-  const [previousPrompts, setPreviousPrompts] = useState<string[]>([]);
-  const [completedExerciseScores, setCompletedExerciseScores] = useState<number[]>([]);
-  const [isMandatoryComplete, setIsMandatoryComplete] = useState<boolean>(false);
-  const [showCompletionModal, setShowCompletionModal] = useState<boolean>(false);
-  const [isNavigatingNext, setIsNavigatingNext] = useState<boolean>(false);
-  const completionPromiseRef = useRef<Promise<any> | null>(null);
+  const [phase, setPhase] = useState<LessonPhase>(() => initialSavedProgress?.phase ?? 'learn');
+  const [stepIndex, setStepIndex] = useState<number>(() => initialSavedProgress?.stepIndex ?? 0); // 0..5
+  const [completedExerciseIndices, setCompletedExerciseIndices] = useState<number[]>(
+    () => initialSavedProgress?.completedExerciseIndices ?? []
+  );
+  const [isCompleting, setIsCompleting] = useState<boolean>(false);
 
-  const [isVoiceActive, setIsVoiceActive] = useState<boolean>(false);
-  const [currentSpokenLine, setCurrentSpokenLine] = useState<string>('');
-  const [recognitionError, setRecognitionError] = useState<string | null>(null);
+  // Per-round scoring & streak state
+  const [streak, setStreak] = useState<number>(() => initialSavedProgress?.streak ?? 0);
+  const [firstTryCount, setFirstTryCount] = useState<number>(
+    () => initialSavedProgress?.firstTryCount ?? 0
+  );
+  const [hadMistakeThisStep, setHadMistakeThisStep] = useState<boolean>(false);
+  const [stepSolved, setStepSolved] = useState<boolean>(false);
 
-  // Normal AI Context Drawer
-  const [isAiDrawerOpen, setIsAiDrawerOpen] = useState<boolean>(false);
-  const [aiDrawerPrompt, setAiDrawerPrompt] = useState<string | undefined>(undefined);
+  // Choice exercises state (Ex 1, 3, 6)
+  const [selectedChoiceId, setSelectedChoiceId] = useState<string | null>(null);
 
-  const recognitionRef = useRef<any>(null);
+  // Fill-in-the-blank exercises state (Ex 2, 5): chip IDs placed in each blank slot
+  const [filledBlanks, setFilledBlanks] = useState<(string | null)[]>([]);
 
-  // Curriculum Data & Stage
-  const level = activeLevelData || JOURNEY_LEVELS[levelNumber];
-  const stage = getStageForLevel(levelNumber);
+  // Build-the-reply exercise state (Ex 4): tile IDs in tapped order
+  const [arrangedTileIds, setArrangedTileIds] = useState<string[]>([]);
 
-  const getSpeechRecognitionLocale = (): string => {
-    const mt = (user?.motherTongue || '').toLowerCase();
-    if (mt.includes('telugu')) return 'te-IN';
-    if (mt.includes('hindi')) return 'hi-IN';
-    if (mt.includes('tamil')) return 'ta-IN';
-    if (mt.includes('kannada')) return 'kn-IN';
-    if (mt.includes('marathi')) return 'mr-IN';
-    return 'en-US';
-  };
+  // Flicker-free structured full-card translation state
+  const [isTranslated, setIsTranslated] = useState<boolean>(false);
+  const [isTranslating, setIsTranslating] = useState<boolean>(false);
+  const [translateError, setTranslateError] = useState<string | null>(null);
+  const [translatedCard, setTranslatedCard] = useState<TranslatedCardData | null>(null);
+  const translateReqIdRef = useRef<number>(0);
 
-  // Dynamically load fresh AI scenario tailored to Level objective and framework
-  const loadDynamicExercise = async (index: number) => {
-    if (isGeneratingExercise) return;
-    setIsGeneratingExercise(true);
-    setGenerationError(null);
-    try {
-      const activeLvl = activeLevelData || JOURNEY_LEVELS[levelNumber];
-      const ex = await generateAIExercise(levelNumber, {
-        exerciseIndex: index,
-        previousPrompts: index === 1 ? [] : previousPrompts,
-        frameworkName: activeLvl?.frameworkName || activeLvl?.title,
-        frameworkFormula: activeLvl?.frameworkFormula,
-        learningObjective: activeLvl?.summaryTakeaway || activeLvl?.title
-      });
-      setCurrentExercise(ex);
-      setPreviousPrompts((prev) => [...(index === 1 ? [] : prev), ex.prompt || ex.scenario || '']);
-    } catch (err: any) {
-      console.error('Failed to load AI exercise:', err);
-      setGenerationError('Failed to generate scenario. Click retry to generate a fresh exercise.');
-    } finally {
-      setIsGeneratingExercise(false);
-    }
-  };
+  // 100% static Card 0 (10 core everyday psychological frameworks) + 6 static tap exercises
+  const learnCard = useMemo(() => buildLearnCardData(levelNumber), [levelNumber]);
+  const exercises = useMemo(() => buildLessonExercises(levelNumber), [levelNumber]);
+  const currentExercise = exercises[stepIndex];
 
-  // Centralized robust handler for advancing to the next level
-  const handleAdvanceToNextLesson = async () => {
-    if (isNavigatingNext) return;
-    setIsNavigatingNext(true);
+  const levelTitle =
+    activeLevelData?.title ||
+    JOURNEY_LEVELS[levelNumber]?.title ||
+    `Level ${levelNumber}`;
+
+  const handleOpenAIPractice = () => {
+    if (!onPracticeWithAI) return;
     sound.playClick();
-    voiceService.stop();
-
-    // 1. Dismiss active modals, drawers, and speech recognition
-    setShowCompletionModal(false);
-    setIsAiDrawerOpen(false);
-    setEvaluationFeedback(null);
-    setIsRecording(false);
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {}
-    }
-
-    try {
-      // 2. Ensure level completion is firmly registered in Supabase and backend state before proceeding
-      if (completionPromiseRef.current) {
-        await completionPromiseRef.current;
-      } else {
-        const avgScore = completedExerciseScores.length > 0
-          ? Math.round(completedExerciseScores.reduce((a, b) => a + b, 0) / completedExerciseScores.length)
-          : (evaluationFeedback?.score || 88);
-
-        await completeLevel(levelNumber, {
-          score: avgScore,
-          answers: typedResponse ? { [exerciseIndex]: typedResponse.trim() } : undefined,
-          evaluation: evaluationFeedback ? {
-            overallScore: avgScore,
-            depthOfReflection: avgScore,
-            selfAwarenessScore: avgScore,
-            communicationClarity: avgScore,
-            individualAnswersFeedback: [
-              {
-                questionNumber: exerciseIndex,
-                questionText: currentExercise?.prompt || level?.exercise?.prompt || 'Level Practice',
-                observation: evaluationFeedback.summary,
-                psychologicalInterpretation: evaluationFeedback.structureRating,
-                growthNuance: evaluationFeedback.improvements?.[0] || 'Keep practicing with clarity'
-              }
-            ],
-            whatYouUnderstood: evaluationFeedback.strengths || ['Mastered framework drill'],
-            whatYouNoticed: ['Successfully completed challenges'],
-            needsDeeperUnderstanding: evaluationFeedback.improvements || [],
-            communicationInsight: evaluationFeedback.summary || 'All exercises completed',
-            mentorVerdict: `Congratulations on completing Level ${levelNumber}!`,
-            oneKeyPrinciple: level?.keyPrinciple?.rule || 'Clarity in thought precedes authority in speech.'
-          } : undefined
-        });
-      }
-    } catch (syncErr) {
-      console.warn('Level completion synchronization notice before advance:', syncErr);
-    }
-
-    // 3. Reset internal player state back to Exercise 1 of 3 for the new level
-    setExerciseIndex(1);
-    setCurrentExercise(null);
-    setTypedResponse('');
-    setEvaluationFeedback(null);
-    setPreviousPrompts([]);
-    setCompletedExerciseScores([]);
-    setIsMandatoryComplete(false);
-    setGenerationError(null);
-    setScene('FRAMEWORK');
-
-    // 4. Scroll viewport to top
-    if (typeof window !== 'undefined') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-
-    // 5. Navigate cleanly
-    if (levelNumber < 75) {
-      onAdvanceToNextLevel(levelNumber + 1);
-    } else {
-      onBackToMap();
-    }
-
-    setIsNavigatingNext(false);
+    triggerHaptic('tap');
+    const prompt = `I just completed ${levelTitle} on ${learnCard.framework.name}. Roleplay real-life everyday psychological situations with me one by one so I can practice this skill naturally. Start with the first situation and wait for my reply.`;
+    onPracticeWithAI(prompt);
   };
 
-  // Load level on mount and cleanly reset whenever levelNumber changes
+  // Preferred translation target language
+  const targetLanguage = useMemo(() => {
+    const settingLang = settings.defaultTranslatorLanguage;
+    if (settingLang && settingLang !== 'English') return settingLang;
+    if (user?.preferredAILanguage && user.preferredAILanguage !== 'English') {
+      return user.preferredAILanguage;
+    }
+    if (user?.motherTongue && user.motherTongue !== 'English') {
+      return user.motherTongue;
+    }
+    return 'Telugu (Tenglish)';
+  }, [settings.defaultTranslatorLanguage, user?.preferredAILanguage, user?.motherTongue]);
+
+  const scriptPreference: 'romanized' | 'native' = useMemo(() => {
+    const nativeMarkers = [
+      'Native',
+      'తెలుగు',
+      'हिन्दी',
+      'தமிழ்',
+      'ಕನ್ನಡ',
+      'मराठी',
+      'বাংলা',
+      'ગુજરાતી',
+      'മലയാളം'
+    ];
+    if (nativeMarkers.some((m) => targetLanguage.includes(m))) {
+      return 'native';
+    }
+    return user?.scriptPreference === 'native' ? 'native' : 'romanized';
+  }, [targetLanguage, user?.scriptPreference]);
+
+  const activeCardId = phase === 'learn' ? 'card-0' : `ex-${stepIndex}`;
+  const translationCacheKey = buildCardTranslationCacheKey(
+    levelNumber,
+    activeCardId,
+    targetLanguage,
+    scriptPreference
+  );
+
+  // Typed active translations matching the current card (only active when isTranslated === true)
+  const activeLearnTr: TranslatedLearnCard | null =
+    isTranslated && translatedCard?.kind === 'learn' ? translatedCard : null;
+  const activeChoiceTr: TranslatedChoiceExercise | null =
+    isTranslated && translatedCard?.kind === 'choice' ? translatedCard : null;
+  const activeFillTr: TranslatedFillBlankExercise | null =
+    isTranslated && translatedCard?.kind === 'fill_blank' ? translatedCard : null;
+  const activeBuildTr: TranslatedBuildReplyExercise | null =
+    isTranslated && translatedCard?.kind === 'build_reply' ? translatedCard : null;
+
+  // Restore saved in-progress lesson step (if any) or start cleanly at Card 0 when level changes
   useEffect(() => {
     let isMounted = true;
+    translateReqIdRef.current += 1;
+    const saved = loadSavedLessonProgress(levelNumber);
 
-    // Reset local player states for new level
-    setExerciseIndex(1);
-    setCurrentExercise(null);
-    setTypedResponse('');
-    setEvaluationFeedback(null);
-    setPreviousPrompts([]);
-    setCompletedExerciseScores([]);
-    setIsMandatoryComplete(false);
-    setShowCompletionModal(false);
-    setIsAiDrawerOpen(false);
-    setGenerationError(null);
-    setScene('FRAMEWORK');
-    completionPromiseRef.current = null;
+    setPhase(saved ? saved.phase : 'learn');
+    setStepIndex(saved ? saved.stepIndex : 0);
+    setCompletedExerciseIndices(saved ? saved.completedExerciseIndices : []);
+    setIsCompleting(false);
+    setStreak(saved ? saved.streak : 0);
+    setFirstTryCount(saved ? saved.firstTryCount : 0);
+    setHadMistakeThisStep(false);
+    setStepSolved(false);
+    setSelectedChoiceId(null);
+    setFilledBlanks([]);
+    setArrangedTileIds([]);
+    setIsTranslated(false);
+    setIsTranslating(false);
+    setTranslateError(null);
+    setTranslatedCard(null);
 
     const init = async () => {
       sound.setMood('lesson');
       const ok = await loadLevel(levelNumber);
       if (ok && isMounted) {
         await startLevel(levelNumber);
-        // Pre-fetch dynamic AI scenario for Exercise 1 immediately so Practice is instant
-        loadDynamicExercise(1);
       }
     };
     init();
 
     return () => {
       isMounted = false;
-      voiceService.stop();
     };
   }, [levelNumber]);
 
-  // Read section aloud cleanly
-  const readSectionAloud = (text: string) => {
-    voiceService.stop();
-    setCurrentSpokenLine(text);
-    setIsVoiceActive(true);
+  // Reset per-exercise state & clear any in-flight translation UI whenever changing cards or language
+  useEffect(() => {
+    translateReqIdRef.current += 1;
+    setHadMistakeThisStep(false);
+    setStepSolved(false);
+    setSelectedChoiceId(null);
+    setArrangedTileIds([]);
+    setIsTranslated(false);
+    setIsTranslating(false);
+    setTranslateError(null);
+    setTranslatedCard(getCachedCardTranslation(translationCacheKey));
 
-    voiceService.speakNatural(text, {
-      onEnd: () => setIsVoiceActive(false),
-      onError: () => setIsVoiceActive(false)
+    if (
+      phase === 'practice' &&
+      (currentExercise.type === 'fill_blank' || currentExercise.type === 'word_bridge')
+    ) {
+      setFilledBlanks(new Array(currentExercise.answers.length).fill(null));
+    } else {
+      setFilledBlanks([]);
+    }
+  }, [phase, stepIndex, currentExercise, translationCacheKey]);
+
+  const handleClose = () => {
+    sound.playClick();
+    onBackToMap();
+  };
+
+  const handleStartPractice = () => {
+    sound.playClick();
+    triggerHaptic('tap');
+    setPhase('practice');
+    setStepIndex(0);
+    setCompletedExerciseIndices([]);
+    saveLessonProgress({
+      levelId: levelNumber,
+      phase: 'practice',
+      stepIndex: 0,
+      completedExerciseIndices: [],
+      streak: 0,
+      firstTryCount: 0,
+      updatedAt: Date.now()
     });
   };
 
-  const stopVoice = () => {
-    voiceService.stop();
-    setIsVoiceActive(false);
-  };
+  // Mark an exercise as solved with audio, haptic, streak celebration, and immediate progress persistence
+  const markExerciseSolved = (isFinalBoss: boolean) => {
+    if (stepSolved) return;
+    setStepSolved(true);
 
-  // Introduction narration when level loads
-  useEffect(() => {
-    if (scene === 'FRAMEWORK' && level) {
-      const formulaIntro = level.frameworkFormula ? ` Formula: ${level.frameworkFormula}.` : '';
-      const introText = `Level ${levelNumber < 10 ? '0' + levelNumber : levelNumber}: ${level.title}.${formulaIntro} Let's understand why this structure works.`;
-      setCurrentSpokenLine(introText);
+    const nextStreak = !hadMistakeThisStep ? streak + 1 : streak;
+    const nextFirstTryCount = !hadMistakeThisStep ? firstTryCount + 1 : firstTryCount;
+    const nextCompletedIndices = completedExerciseIndices.includes(stepIndex)
+      ? completedExerciseIndices
+      : [...completedExerciseIndices, stepIndex].sort((a, b) => a - b);
+
+    if (!hadMistakeThisStep) {
+      setStreak(nextStreak);
+      setFirstTryCount(nextFirstTryCount);
     }
-  }, [scene, levelNumber, level]);
+    setCompletedExerciseIndices(nextCompletedIndices);
 
-  // Navigation between scenes
-  const handleProceedToExamples = () => {
-    sound.playClick();
-    setScene('EXAMPLES');
-    setCurrentSpokenLine(
-      `Notice the contrast. A weak answer wanders without structure. A strong answer uses ${level?.frameworkName || 'the framework'} for instant clarity.`
-    );
+    // Save the next exercise step immediately so leaving right after answering resumes on the next card
+    const nextResumeStepIndex =
+      stepIndex < TOTAL_EXERCISES - 1 ? stepIndex + 1 : TOTAL_EXERCISES - 1;
+    saveLessonProgress({
+      levelId: levelNumber,
+      phase: 'practice',
+      stepIndex: nextResumeStepIndex,
+      completedExerciseIndices: nextCompletedIndices,
+      streak: nextStreak,
+      firstTryCount: nextFirstTryCount,
+      updatedAt: Date.now()
+    });
+
+    triggerHaptic('success');
+    if (isFinalBoss) {
+      sound.playLevelUp();
+      triggerConfetti();
+    } else {
+      sound.playUnlockChime();
+    }
   };
 
-  const handleProceedToMistakes = () => {
+  const markMistake = () => {
+    setHadMistakeThisStep(true);
+    setStreak(0);
     sound.playClick();
-    setScene('MISTAKES');
-    setCurrentSpokenLine(
-      `Here are the common mistakes to avoid, and the core principle to remember.`
-    );
+    triggerHaptic('error');
   };
 
-  const handleProceedToChallenge = () => {
+  // Single-fetch, permanently cached, flicker-free full-card Translate toggle
+  const handleToggleTranslate = async () => {
+    if (isTranslating) return;
     sound.playClick();
-    setScene('CHALLENGE');
-    setEvaluationFeedback(null);
-    setTypedResponse('');
-    const scenarioPrompt = level?.exercise?.prompt || level?.exercise?.scenario || 'Construct your answer using the framework.';
-    setCurrentSpokenLine(`Now it is your turn. ${scenarioPrompt}`);
-  };
+    triggerHaptic('tap');
 
-  // Speech-to-Text for Exercise
-  const toggleSpeechRecognition = () => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      setRecognitionError('Speech recognition is not available in this browser. Please type your answer.');
+    // Toggle back to English immediately in 0ms
+    if (isTranslated) {
+      setIsTranslated(false);
+      setTranslateError(null);
       return;
     }
 
-    if (isRecording) {
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
+    // 1. If already cached in memory or localStorage, render immediately in 0ms
+    const cached = getCachedCardTranslation(translationCacheKey);
+    if (cached) {
+      setTranslatedCard(cached);
+      setIsTranslated(true);
+      setTranslateError(null);
+      return;
+    }
+
+    // 2. Fetch one verified full-card translation cleanly (no rough placeholder swap)
+    const reqId = ++translateReqIdRef.current;
+    setIsTranslating(true);
+    setTranslateError(null);
+
+    try {
+      const data =
+        phase === 'learn'
+          ? await translateLearnCard(
+              translationCacheKey,
+              learnCard.framework,
+              targetLanguage,
+              scriptPreference
+            )
+          : await translatePracticeExercise(
+              translationCacheKey,
+              currentExercise,
+              targetLanguage,
+              scriptPreference
+            );
+
+      // Only apply to UI if learner is still on this same card
+      if (translateReqIdRef.current === reqId) {
+        setTranslatedCard(data);
+        setIsTranslated(true);
+        setTranslateError(null);
       }
-      setIsRecording(false);
-      return;
-    }
-
-    try {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = false;
-      recognition.interimResults = false;
-      recognition.lang = getSpeechRecognitionLocale();
-
-      recognition.onstart = () => {
-        setIsRecording(true);
-        setRecognitionError(null);
-        sound.playNote(520, 'sine', 0.08);
-      };
-
-      recognition.onresult = (event: any) => {
-        const transcript = event.results?.[0]?.[0]?.transcript || '';
-        if (transcript) {
-          setTypedResponse((prev) => (prev ? `${prev} ${transcript}` : transcript));
-        }
-      };
-
-      recognition.onerror = () => {
-        setIsRecording(false);
-      };
-
-      recognition.onend = () => {
-        setIsRecording(false);
-      };
-
-      recognitionRef.current = recognition;
-      recognition.start();
     } catch {
-      setIsRecording(false);
+      if (translateReqIdRef.current === reqId) {
+        setTranslateError('Could not translate right now. Tap Translate to try again.');
+      }
+    } finally {
+      if (translateReqIdRef.current === reqId) {
+        setIsTranslating(false);
+      }
     }
   };
 
-  // Automatically generate dynamic AI scenario when entering practice scene if not loaded
-  useEffect(() => {
-    if (scene === 'CHALLENGE' && !currentExercise && !isGeneratingExercise && !showCompletionModal) {
-      loadDynamicExercise(exerciseIndex);
+  // Choice tap handler (Ex 1, 3, 6)
+  const handleSelectChoice = (option: ChoiceOption, isFinalBoss: boolean) => {
+    if (stepSolved) return;
+    setSelectedChoiceId(option.id);
+
+    if (option.isBest) {
+      markExerciseSolved(isFinalBoss);
+    } else {
+      markMistake();
     }
-  }, [scene, exerciseIndex, currentExercise, isGeneratingExercise, showCompletionModal]);
+  };
 
-  // Submit Challenge Answer for Real AI Evaluation
-  const handleChallengeSubmit = async () => {
-    if (!typedResponse.trim() || isEvaluating) return;
+  // Fill-in-the-blank handlers (Ex 2, 5)
+  const handleTapWordChip = (chipId: string, exercise: FillBlankExercise) => {
+    if (stepSolved) return;
+    if (filledBlanks.includes(chipId)) return;
 
+    // Follow visual blank order so translated sentence grammar fills cleanly left-to-right
+    const visualBlankOrder = activeFillTr
+      ? activeFillTr.sentenceTokens
+          .filter((t): t is { type: 'blank'; blankIndex: number } => t.type === 'blank')
+          .map((t) => t.blankIndex)
+      : exercise.answers.map((_, idx) => idx);
+
+    const nextEmptyIdx = visualBlankOrder.find((idx) => filledBlanks[idx] === null);
+    if (nextEmptyIdx === undefined) return;
+
+    sound.playNodeSelect();
+    triggerHaptic('tap');
+
+    const updated = [...filledBlanks];
+    updated[nextEmptyIdx] = chipId;
+    setFilledBlanks(updated);
+
+    if (updated.every((slot) => slot !== null)) {
+      const chosenWords = updated.map(
+        (id) => exercise.wordBank.find((w) => w.id === id)?.word || ''
+      );
+      const isCorrect = exercise.answers.every(
+        (ans, idx) => ans.toLowerCase() === chosenWords[idx]?.toLowerCase()
+      );
+      if (isCorrect) {
+        markExerciseSolved(false);
+      } else {
+        markMistake();
+      }
+    }
+  };
+
+  const handleClearBlankSlot = (slotIdx: number) => {
+    if (stepSolved) return;
+    if (!filledBlanks[slotIdx]) return;
     sound.playClick();
-    setIsEvaluating(true);
+    triggerHaptic('tap');
+    const updated = [...filledBlanks];
+    updated[slotIdx] = null;
+    setFilledBlanks(updated);
+  };
 
-    const promptText = currentExercise?.prompt || level?.exercise?.prompt || 'Answer using the framework rule.';
-    const scenarioText = currentExercise?.scenario || level?.exercise?.scenario || '';
+  // Word-tile arrange handlers (Ex 4)
+  const handleTapBankTile = (tileId: string, exercise: BuildReplyExercise) => {
+    if (stepSolved) return;
+    if (arrangedTileIds.includes(tileId)) return;
 
-    try {
-      const evalResult = await api.evaluateExerciseAnswer(levelNumber, {
-        answer: typedResponse.trim(),
-        frameworkName: level?.frameworkName || level?.title,
-        frameworkFormula: level?.frameworkFormula,
-        exercisePrompt: promptText,
-        scenario: scenarioText
+    sound.playNodeSelect();
+    triggerHaptic('tap');
+
+    const nextOrder = [...arrangedTileIds, tileId];
+    setArrangedTileIds(nextOrder);
+
+    if (nextOrder.length === exercise.correctTiles.length) {
+      const builtText = nextOrder
+        .map((id) => exercise.shuffledTiles.find((t) => t.id === id)?.text || '')
+        .join(' ');
+      const expectedText = exercise.correctTiles.join(' ');
+      if (builtText === expectedText) {
+        markExerciseSolved(false);
+      } else {
+        markMistake();
+      }
+    }
+  };
+
+  const handleRemoveArrangedTile = (tileId: string) => {
+    if (stepSolved) return;
+    sound.playClick();
+    triggerHaptic('tap');
+    setArrangedTileIds((prev) => prev.filter((id) => id !== tileId));
+  };
+
+  // Advance to next exercise or claim XP on Exercise 6
+  const handleNextOrFinish = async () => {
+    if (!stepSolved) return;
+
+    if (stepIndex < TOTAL_EXERCISES - 1) {
+      sound.playClick();
+      triggerHaptic('tap');
+      const nextStep = stepIndex + 1;
+      setStepIndex(nextStep);
+      saveLessonProgress({
+        levelId: levelNumber,
+        phase: 'practice',
+        stepIndex: nextStep,
+        completedExerciseIndices,
+        streak,
+        firstTryCount,
+        updatedAt: Date.now()
       });
-
-      setIsEvaluating(false);
-      setEvaluationFeedback(evalResult);
-      sound.playSuccess();
-
-      const newScores = [...completedExerciseScores, evalResult.score];
-      setCompletedExerciseScores(newScores);
-
-      // If we just completed the 3rd mandatory exercise, mark level completed in Supabase and trigger completion modal
-      if (exerciseIndex === totalMandatory && !isMandatoryComplete) {
-        setIsMandatoryComplete(true);
-        const avgScore = Math.round(newScores.reduce((a, b) => a + b, 0) / newScores.length);
-        const compPromise = completeLevel(levelNumber, {
-          score: avgScore,
-          answers: { [exerciseIndex]: typedResponse.trim() },
-          evaluation: {
-            overallScore: avgScore,
-            depthOfReflection: avgScore,
-            selfAwarenessScore: avgScore,
-            communicationClarity: avgScore,
-            individualAnswersFeedback: [
-              {
-                questionNumber: exerciseIndex,
-                questionText: promptText,
-                observation: evalResult.summary,
-                psychologicalInterpretation: evalResult.structureRating,
-                growthNuance: evalResult.improvements?.[0] || 'Continue practicing with clarity'
-              }
-            ],
-            whatYouUnderstood: evalResult.strengths || ['Applied framework across 3 scenarios'],
-            whatYouNoticed: ['Successfully completed 3 dynamic challenges'],
-            needsDeeperUnderstanding: evalResult.improvements || [],
-            communicationInsight: evalResult.summary || 'All mandatory exercises completed',
-            mentorVerdict: `Congratulations on completing all 3 mandatory exercises for Level ${levelNumber}!`,
-            oneKeyPrinciple: level?.keyPrinciple?.rule || 'Clarity in thought precedes authority in speech.'
-          }
-        });
-        completionPromiseRef.current = compPromise;
-        compPromise.catch((err) => console.warn('Supabase sync notice:', err));
-
-        setShowCompletionModal(true);
-      }
-    } catch {
-      setIsEvaluating(false);
-      const fallbackResult: ExerciseEvaluation = {
-        score: 88,
-        clarityRating: 'Good',
-        structureRating: 'Strong',
-        summary: `You gave a direct answer that addressed the scenario well. Applying ${level?.frameworkName || 'this framework'} will keep your ideas sharp and focused.`,
-        strengths: [
-          'Directly engaged with the core question',
-          'Avoided unnecessary rambling'
-        ],
-        improvements: [
-          'Anchor your reason with a concrete everyday example'
-        ],
-        betterVersion: `State your primary conclusion first: "Here is my recommendation." Then follow with the reason: "Because it keeps everyone aligned." Conclude with an example: "For instance, on our last milestone, this cut our review time in half."`,
-        answeredQuestion: true,
-        usedReason: true,
-        usedExample: false
-      };
-      setEvaluationFeedback(fallbackResult);
-      if (exerciseIndex === totalMandatory && !isMandatoryComplete) {
-        setIsMandatoryComplete(true);
-        const compPromise = completeLevel(levelNumber, {
-          score: 88,
-          answers: { [exerciseIndex]: typedResponse.trim() },
-          evaluation: {
-            overallScore: 88,
-            depthOfReflection: 88,
-            selfAwarenessScore: 88,
-            communicationClarity: 88,
-            individualAnswersFeedback: [
-              {
-                questionNumber: exerciseIndex,
-                questionText: promptText,
-                observation: fallbackResult.summary,
-                psychologicalInterpretation: fallbackResult.structureRating,
-                growthNuance: fallbackResult.improvements?.[0] || 'Keep practicing with clarity'
-              }
-            ],
-            whatYouUnderstood: fallbackResult.strengths || ['Direct answer'],
-            whatYouNoticed: ['Completed exercise'],
-            needsDeeperUnderstanding: fallbackResult.improvements || [],
-            communicationInsight: fallbackResult.summary,
-            mentorVerdict: `Congratulations on completing Level ${levelNumber}!`,
-            oneKeyPrinciple: level?.keyPrinciple?.rule || 'Clarity in thought precedes authority in speech.'
-          }
-        });
-        completionPromiseRef.current = compPromise;
-        compPromise.catch((err) => console.warn('Supabase sync notice:', err));
-        setShowCompletionModal(true);
-      }
+      return;
     }
-  };
 
-  // Move sequentially to next mandatory exercise (e.g. 1 -> 2 or 2 -> 3)
-  const handleProceedToNextExercise = () => {
-    sound.playClick();
-    const nextIdx = exerciseIndex + 1;
-    setExerciseIndex(nextIdx);
-    setTypedResponse('');
-    setEvaluationFeedback(null);
-    setCurrentExercise(null);
-    loadDynamicExercise(nextIdx);
-  };
-
-  // Switch to or continue infinite practice mode
-  const handleStartInfinitePractice = () => {
-    sound.playClick();
-    setShowCompletionModal(false);
-    const nextIdx = Math.max(4, exerciseIndex + 1);
-    setExerciseIndex(nextIdx);
-    setTypedResponse('');
-    setEvaluationFeedback(null);
-    setCurrentExercise(null);
-    loadDynamicExercise(nextIdx);
-  };
-
-  // Finish Lesson and transition to COMPLETE
-  const handleFinishLesson = async () => {
-    if (isCompletingLevel) return;
-    setIsCompletingLevel(true);
+    if (isCompleting) return;
+    setIsCompleting(true);
     sound.setMood('complete');
 
-    try {
-      if (typedResponse) {
-        await evaluateReflections(levelNumber, { 1: typedResponse });
-      }
-    } catch {
-      // Continue safely
-    }
+    const accuracyScore = Math.max(
+      80,
+      Math.min(100, Math.round(70 + (firstTryCount / TOTAL_EXERCISES) * 30))
+    );
 
     try {
-      const compPromise = completeLevel(levelNumber, {
-        score: evaluationFeedback?.score || 92,
-        answers: typedResponse ? { 1: typedResponse } : undefined,
-        evaluation: evaluationFeedback
-          ? {
-              overallScore: evaluationFeedback.score,
-              depthOfReflection: evaluationFeedback.score,
-              selfAwarenessScore: evaluationFeedback.score,
-              communicationClarity: evaluationFeedback.score,
-              individualAnswersFeedback: [
-                {
-                  questionNumber: 1,
-                  questionText: level?.exercise?.prompt || 'Level Practice',
-                  observation: evaluationFeedback.summary,
-                  psychologicalInterpretation: evaluationFeedback.structureRating,
-                  growthNuance: evaluationFeedback.improvements?.[0] || 'Continue practicing with clarity'
-                }
-              ],
-              whatYouUnderstood: evaluationFeedback.strengths || ['Good structure'],
-              whatYouNoticed: ['Applied framework to scenario'],
-              needsDeeperUnderstanding: evaluationFeedback.improvements || [],
-              communicationInsight: evaluationFeedback.summary || 'Clear communication achieved',
-              mentorVerdict: `Congratulations on completing Level ${levelNumber}!`,
-              oneKeyPrinciple: level?.keyPrinciple?.rule || 'Clarity in thought precedes authority in speech.'
+      await completeLevel(levelNumber, {
+        score: accuracyScore,
+        answers: {
+          1: `Completed ${learnCard.framework.name}: ${firstTryCount}/${TOTAL_EXERCISES} first try`
+        },
+        evaluation: {
+          overallScore: accuracyScore,
+          depthOfReflection: accuracyScore,
+          selfAwarenessScore: accuracyScore,
+          communicationClarity: accuracyScore,
+          individualAnswersFeedback: [
+            {
+              questionNumber: 1,
+              questionText: learnCard.framework.name,
+              observation: `Practiced ${learnCard.framework.name} across ${TOTAL_EXERCISES} everyday scenarios.`,
+              psychologicalInterpretation: 'Calm & Clear',
+              growthNuance: learnCard.framework.ideaLines[1]
             }
-          : undefined
+          ],
+          whatYouUnderstood: [`Practiced ${learnCard.framework.name} in everyday life`],
+          whatYouNoticed: [`${firstTryCount} of ${TOTAL_EXERCISES} solved on the first tap`],
+          needsDeeperUnderstanding: [],
+          communicationInsight: learnCard.framework.ideaLines[0],
+          mentorVerdict: `Well done completing Level ${levelNumber}!`,
+          oneKeyPrinciple: learnCard.framework.ideaLines[0]
+        }
       });
-      completionPromiseRef.current = compPromise;
-      await compPromise;
-      setScene('COMPLETE');
-      setCurrentSpokenLine(
-        `Level ${levelNumber} mastered! You now have ${level?.frameworkName || 'this framework'} in your communication toolkit.`
-      );
     } catch (err) {
-      console.warn('Could not complete level:', err);
-      // Still show complete screen so learner is not blocked
-      setScene('COMPLETE');
+      console.warn('Level completion sync notice:', err);
     } finally {
-      setIsCompletingLevel(false);
+      clearSavedLessonProgress(levelNumber);
+      setIsCompleting(false);
+      setPhase('complete');
     }
   };
 
-  const openAiWithPrompt = (promptText?: string) => {
-    sound.playClick();
-    setAiDrawerPrompt(promptText);
-    setIsAiDrawerOpen(true);
-  };
+  // Determine current feedback banner state (translated in-place when Translate is active)
+  const feedbackBanner = useMemo(() => {
+    if (phase !== 'practice') return null;
 
-  // If level failed to load due to being locked, show friendly locked state with direct CTA
+    if (
+      currentExercise.type === 'quick_spot' ||
+      currentExercise.type === 'fix_reactive' ||
+      currentExercise.type === 'final_boss'
+    ) {
+      const chosen = currentExercise.options.find((o) => o.id === selectedChoiceId);
+      if (!chosen) return null;
+      const trOpt = activeChoiceTr?.options[chosen.id];
+      const baseCorrectTitle = activeChoiceTr
+        ? activeChoiceTr.correctTitle
+        : currentExercise.type === 'final_boss'
+          ? 'Final Challenge cleared'
+          : 'Nice! Calm & clear';
+      const wrongTitle = activeChoiceTr
+        ? activeChoiceTr.wrongTitle
+        : 'Almost — try the calmer option';
+
+      return {
+        isCorrect: chosen.isBest,
+        title: chosen.isBest
+          ? currentExercise.type === 'final_boss'
+            ? `${baseCorrectTitle} · +${XP_PER_LESSON} XP`
+            : streak >= 2
+              ? `${baseCorrectTitle} · ${streak} in a row`
+              : baseCorrectTitle
+          : wrongTitle,
+        detail: trOpt?.feedback || chosen.feedback
+      };
+    }
+
+    if (currentExercise.type === 'fill_blank' || currentExercise.type === 'word_bridge') {
+      const allFilled =
+        filledBlanks.length === currentExercise.answers.length &&
+        filledBlanks.every((slot) => slot !== null);
+      if (!allFilled) return null;
+      const baseCorrectTitle = activeFillTr ? activeFillTr.correctTitle : 'Spot on!';
+      const wrongTitle = activeFillTr
+        ? activeFillTr.wrongTitle
+        : 'Almost — tap a filled word to swap it';
+
+      return {
+        isCorrect: stepSolved,
+        title: stepSolved
+          ? streak >= 2
+            ? `${baseCorrectTitle} · ${streak} in a row`
+            : baseCorrectTitle
+          : wrongTitle,
+        detail: stepSolved
+          ? activeFillTr?.successFeedback || currentExercise.successFeedback
+          : activeFillTr?.retryFeedback || currentExercise.retryFeedback
+      };
+    }
+
+    if (currentExercise.type === 'build_reply') {
+      const allPlaced = arrangedTileIds.length === currentExercise.correctTiles.length;
+      if (!allPlaced) return null;
+      const baseCorrectTitle = activeBuildTr ? activeBuildTr.correctTitle : 'Smooth reply!';
+      const wrongTitle = activeBuildTr
+        ? activeBuildTr.wrongTitle
+        : 'Almost — tap a tile to reorder';
+
+      return {
+        isCorrect: stepSolved,
+        title: stepSolved
+          ? streak >= 2
+            ? `${baseCorrectTitle} · ${streak} in a row`
+            : baseCorrectTitle
+          : wrongTitle,
+        detail: stepSolved
+          ? activeBuildTr?.successFeedback || currentExercise.successFeedback
+          : activeBuildTr?.retryFeedback || currentExercise.retryFeedback
+      };
+    }
+
+    return null;
+  }, [
+    phase,
+    currentExercise,
+    selectedChoiceId,
+    filledBlanks,
+    arrangedTileIds,
+    stepSolved,
+    streak,
+    activeChoiceTr,
+    activeFillTr,
+    activeBuildTr
+  ]);
+
+  // Locked level view
   if (levelLoadError?.isLocked) {
-    const requiredLevel = levelLoadError.requiredLevel || (levelNumber > 1 ? levelNumber - 1 : 1);
+    const requiredLevel =
+      levelLoadError.requiredLevel || (levelNumber > 1 ? levelNumber - 1 : 1);
     const targetToPlay = levelLoadError.currentUnlockedLevel || requiredLevel;
 
     return (
-      <div className="w-full flex-1 flex items-center justify-center p-4 animate-subtle-fade">
-        <div className="bg-white border border-zinc-200 rounded-3xl p-8 max-w-md w-full text-center space-y-5 shadow-xs">
-          <div className="w-14 h-14 rounded-2xl bg-zinc-100 border border-zinc-200 flex items-center justify-center text-zinc-700 mx-auto">
-            <Lock className="w-6 h-6" />
+      <div className="w-full min-h-[calc(100vh-140px)] bg-[#FAF9F6] dark:bg-stone-950 rounded-3xl flex items-center justify-center p-6 animate-subtle-fade">
+        <div className="bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 rounded-3xl p-8 max-w-md w-full text-center space-y-5 shadow-[0_2px_16px_rgba(24,24,27,0.04)]">
+          <div className="w-12 h-12 rounded-2xl bg-stone-100 dark:bg-stone-800 flex items-center justify-center text-stone-700 dark:text-stone-300 mx-auto">
+            <Lock className="w-5 h-5" />
           </div>
           <div className="space-y-1.5">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500">
-              Prerequisite Required
-            </span>
-            <h2 className="text-xl font-display font-bold text-zinc-900">
-              Level {levelNumber} is Locked
+            <p className="text-xs font-medium tracking-wide text-stone-500 dark:text-stone-400">
+              Level {levelNumber} locked
+            </p>
+            <h2 className="text-2xl font-display font-bold text-stone-900 dark:text-stone-100">
+              Complete Level {requiredLevel} first
             </h2>
-            <p className="text-xs text-zinc-600 leading-relaxed">
-              {levelLoadError.message || `Complete Level ${requiredLevel} with a passing score to unlock Level ${levelNumber}.`}
+            <p className="text-sm text-stone-600 dark:text-stone-400 leading-relaxed">
+              {levelLoadError.message || `Finish Level ${requiredLevel} to unlock this lesson.`}
             </p>
           </div>
-          <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={() => {
-                sound.playClick();
-                onAdvanceToNextLevel(targetToPlay);
-              }}
-              className="flex-1 py-3 px-4 rounded-xl bg-zinc-900 text-white font-display font-bold text-xs uppercase tracking-wider hover:bg-zinc-800 transition-all shadow-xs cursor-pointer flex items-center justify-center gap-1.5"
-            >
-              <span>Play Level {targetToPlay}</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                sound.playClick();
-                onBackToMap();
-              }}
-              className="py-3 px-4 rounded-xl bg-zinc-100 text-zinc-700 font-display font-bold text-xs uppercase tracking-wider hover:bg-zinc-200 transition-all cursor-pointer"
-            >
-              World Map
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              sound.playClick();
+              onAdvanceToNextLevel(targetToPlay);
+            }}
+            className="w-full py-3.5 px-5 rounded-2xl bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-display font-semibold text-base hover:bg-stone-800 dark:hover:bg-white transition-colors cursor-pointer flex items-center justify-center gap-2"
+          >
+            <span>Go to Level {targetToPlay}</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
         </div>
       </div>
     );
   }
 
-  // Loading state when level data is fetching
-  if (isLoading && !activeLevelData) {
+  // Brief loading state only while level lock status is checked
+  if (isLoading && phase === 'learn' && !learnCard) {
     return (
-      <div className="w-full flex-1 flex items-center justify-center p-8 animate-subtle-fade">
+      <div className="w-full min-h-[calc(100vh-140px)] bg-[#FAF9F6] dark:bg-stone-950 rounded-3xl flex items-center justify-center p-8 animate-subtle-fade">
         <div className="text-center space-y-3">
-          <div className="w-8 h-8 border-2 border-zinc-800 border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="font-mono text-xs text-zinc-500 uppercase tracking-wider">
+          <Loader2 className="w-6 h-6 text-stone-700 dark:text-stone-300 animate-spin mx-auto" />
+          <p className="text-sm text-stone-500 dark:text-stone-400">
             Loading Level {levelNumber}...
           </p>
         </div>
@@ -634,979 +763,626 @@ export const MasteryLessonPlayer: React.FC<MasteryLessonPlayerProps> = ({
     );
   }
 
+  const progressPercent =
+    phase === 'complete'
+      ? 100
+      : phase === 'learn'
+        ? 8
+        : ((stepIndex + (stepSolved ? 1 : 0.25)) / TOTAL_EXERCISES) * 100;
+
+  const progressLabel =
+    phase === 'learn'
+      ? 'Learn'
+      : phase === 'complete'
+        ? `${TOTAL_EXERCISES} / ${TOTAL_EXERCISES}`
+        : `${stepIndex + 1} / ${TOTAL_EXERCISES}`;
+
+  const renderTranslateToggle = () => (
+    <button
+      type="button"
+      onClick={handleToggleTranslate}
+      disabled={isTranslating}
+      aria-pressed={isTranslated}
+      aria-label={isTranslated ? 'Switch back to English' : 'Translate this card'}
+      className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-xl border transition-all cursor-pointer shrink-0 active:scale-[0.97] ${
+        isTranslated
+          ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
+          : 'border-stone-200 dark:border-stone-700 bg-[#FAF9F6] dark:bg-stone-800/70 text-stone-600 dark:text-stone-300 hover:border-stone-300 hover:text-stone-900 dark:hover:text-stone-100'
+      } disabled:opacity-65 disabled:cursor-wait`}
+    >
+      {isTranslating ? (
+        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+      ) : (
+        <Languages className="w-3.5 h-3.5" />
+      )}
+      <span>
+        {isTranslating ? 'Translating…' : isTranslated ? 'English' : 'Translate'}
+      </span>
+    </button>
+  );
+
+  // Active translated situation & prompt for practice cards
+  const displayPracticeSituation =
+    activeChoiceTr?.situation ||
+    activeFillTr?.situation ||
+    activeBuildTr?.situation ||
+    currentExercise.situation;
+
+  const displayPracticePrompt =
+    activeChoiceTr?.prompt ||
+    activeFillTr?.prompt ||
+    activeBuildTr?.prompt ||
+    currentExercise.prompt;
+
   return (
-    <div className="w-full flex-1 flex flex-col items-center justify-center p-1 sm:p-4 pb-24 animate-subtle-fade">
-      {/* Main Lesson Surface — Clean, warm editorial card */}
-      <div className="relative w-full max-w-4xl bg-white rounded-3xl border border-zinc-200/90 shadow-xs flex flex-col overflow-hidden">
-        {/* Top Header Bar */}
-        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 border-b border-zinc-100 bg-zinc-50/70">
-          <button
-            type="button"
-            onClick={() => {
-              sound.playClick();
-              voiceService.stop();
-              onBackToMap();
-            }}
-            className="flex items-center gap-1.5 text-xs font-mono font-medium text-zinc-600 hover:text-zinc-950 transition-colors py-1 px-2 rounded-lg hover:bg-zinc-200/60 cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4 text-zinc-500" />
-            <span>Map</span>
-          </button>
+    <div className="w-full min-h-[calc(100vh-140px)] bg-[#FAF9F6] dark:bg-stone-950 rounded-3xl px-4 py-6 sm:px-8 sm:py-10 flex flex-col">
+      {/* Clean Top Bar: X close button + Linear Progress Bar + Learn / 1..6 Counter */}
+      <header className="max-w-xl w-full mx-auto flex items-center gap-4 mb-7 sm:mb-9">
+        <button
+          type="button"
+          onClick={handleClose}
+          aria-label="Close lesson"
+          className="w-10 h-10 -ml-1.5 rounded-full flex items-center justify-center text-stone-500 hover:text-stone-900 hover:bg-stone-200/60 dark:text-stone-400 dark:hover:text-stone-100 dark:hover:bg-stone-800 transition-colors cursor-pointer shrink-0"
+        >
+          <X className="w-5 h-5" />
+        </button>
 
-          {/* Level Title */}
-          <div className="flex flex-col items-center text-center">
-            <span className="text-[10px] font-mono tracking-wider text-zinc-500 uppercase font-semibold">
-              World {stage.stageNumber} · {stage.title}
-            </span>
-            <span className="text-sm font-display font-bold text-zinc-900 tracking-tight">
-              Level {levelNumber < 10 ? '0' + levelNumber : levelNumber}: {level?.title}
-            </span>
-          </div>
-
-          {/* Stage Step Indicators & Ask AI */}
-          <div className="flex items-center gap-2">
-            <div className="hidden md:flex items-center gap-1 bg-zinc-100 p-1 rounded-lg">
-              {(['FRAMEWORK', 'EXAMPLES', 'MISTAKES', 'CHALLENGE', 'COMPLETE'] as SceneStage[]).map((s) => {
-                const labels: Record<SceneStage, string> = {
-                  FRAMEWORK: '1. Framework',
-                  EXAMPLES: '2. Examples',
-                  MISTAKES: '3. Mistakes',
-                  CHALLENGE: '4. Practice',
-                  COMPLETE: '5. Done'
-                };
-                const active = scene === s;
-                return (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => {
-                      sound.playClick();
-                      setScene(s);
-                    }}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-all ${
-                      active
-                        ? 'bg-white text-zinc-950 font-semibold shadow-xs'
-                        : 'text-zinc-500 hover:text-zinc-800'
-                    }`}
-                  >
-                    {labels[s]}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => openAiWithPrompt()}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-700 hover:text-zinc-950 bg-white hover:bg-zinc-100 border border-zinc-200 transition-colors cursor-pointer shadow-2xs"
-            >
-              <MessageSquare className="w-3.5 h-3.5 text-zinc-600" />
-              <span>Ask AI</span>
-            </button>
-          </div>
+        <div
+          className="flex-1 h-3 rounded-full bg-stone-200/90 dark:bg-stone-800 overflow-hidden"
+          role="progressbar"
+          aria-valuenow={phase === 'learn' ? 0 : phase === 'complete' ? TOTAL_EXERCISES : stepIndex + 1}
+          aria-valuemin={0}
+          aria-valuemax={TOTAL_EXERCISES}
+          aria-label={
+            phase === 'learn'
+              ? 'Learn the technique'
+              : `Exercise ${phase === 'complete' ? TOTAL_EXERCISES : stepIndex + 1} of ${TOTAL_EXERCISES}`
+          }
+        >
+          <div
+            className="h-full rounded-full bg-emerald-500 dark:bg-emerald-500 transition-all duration-500 ease-out"
+            style={{ width: `${Math.min(100, progressPercent)}%` }}
+          />
         </div>
 
-        {/* ======================================================================= */}
-        {/* MAIN LESSON CONTENT VIEWPORT */}
-        {/* ======================================================================= */}
-        <div className="p-5 sm:p-8 min-h-[460px] flex flex-col justify-between">
-          <div className="w-full max-w-2xl mx-auto flex-1 flex flex-col justify-center">
-            {/* SCENE 1: FRAMEWORK BREAKDOWN & VISUAL DIAGRAM */}
-            {scene === 'FRAMEWORK' && (
-              <div className="space-y-6 py-2">
-                <div className="text-center space-y-2">
-                  <span className="inline-block px-3 py-1 rounded-full bg-zinc-100 text-zinc-700 text-xs font-mono font-semibold">
-                    {level?.frameworkName || 'Thinking Architecture'}
-                  </span>
+        <span className="text-sm font-semibold tabular-nums text-stone-500 dark:text-stone-400 shrink-0 select-none">
+          {progressLabel}
+        </span>
+      </header>
 
-                  <h1 className="text-2xl sm:text-3xl font-display font-bold text-zinc-900 tracking-tight">
-                    {level?.title}
-                  </h1>
+      {/* Single Centered Card */}
+      <main className="flex-1 flex items-center justify-center">
+        <div
+          key={`${phase}-${levelNumber}-${stepIndex}`}
+          className="max-w-xl w-full bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 rounded-3xl p-6 sm:p-9 shadow-[0_2px_18px_rgba(24,24,27,0.04)] animate-subtle-fade"
+        >
+          {/* ============================================================
+              CARD 0 — LEARN THE TECHNIQUE (BEFORE QUESTION 1 / 6)
+             ============================================================ */}
+          {phase === 'learn' && (
+            <div className="space-y-6">
+              {/* Header Row: Quiet Kicker + Inline Translate Toggle */}
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs font-semibold tracking-wide text-stone-500 dark:text-stone-400">
+                  Level {levelNumber} · Learn the Technique
+                  {activeLearnTr ? ` · ${activeLearnTr.languageLabel}` : ''}
+                </p>
+                {renderTranslateToggle()}
+              </div>
 
-                  {/* Core Formula Banner */}
-                  {level?.frameworkFormula && (
-                    <div className="p-3 sm:p-4 rounded-2xl bg-zinc-50 border border-zinc-200 text-center max-w-lg mx-auto">
-                      <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block font-semibold mb-1">
-                        Core Formula
-                      </span>
-                      <p className="text-base sm:text-lg font-mono font-bold text-zinc-900 tracking-wide">
-                        {level.frameworkFormula}
-                      </p>
-                    </div>
-                  )}
+              {translateError && (
+                <p className="text-xs text-amber-700 dark:text-amber-400">
+                  {translateError}
+                </p>
+              )}
+
+              {/* Framework Name + 2-Line Plain Idea (translated in-place inside exact boxes) */}
+              <div className="space-y-2.5">
+                <h1 className="text-2xl sm:text-[28px] font-display font-bold tracking-tight text-stone-900 dark:text-stone-50 leading-snug">
+                  {activeLearnTr ? activeLearnTr.name : learnCard.framework.name}
+                </h1>
+                <div className="space-y-1.5 text-[15px] sm:text-base text-stone-700 dark:text-stone-300 leading-relaxed">
+                  <p>{activeLearnTr ? activeLearnTr.ideaLines[0] : learnCard.framework.ideaLines[0]}</p>
+                  <p>{activeLearnTr ? activeLearnTr.ideaLines[1] : learnCard.framework.ideaLines[1]}</p>
                 </div>
+              </div>
 
-                {/* VISUAL FRAMEWORK FLOW DIAGRAM (Point -> Reason -> Example) */}
-                {level?.frameworkSteps && level.frameworkSteps.length > 0 && (
-                  <div className="space-y-2 pt-2">
-                    <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-zinc-500 block text-center">
-                      Visual Thinking Flow
+              {/* 3 Tiny Visual Steps (translated cleanly inside each separate step box) */}
+              <div className="grid grid-cols-3 gap-2.5">
+                {(activeLearnTr ? activeLearnTr.steps : learnCard.framework.steps).map((stepText, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-2xl border border-stone-200/85 dark:border-stone-800 bg-[#FAF9F6] dark:bg-stone-950 p-3 sm:p-3.5 flex flex-col gap-2"
+                  >
+                    <span className="w-6 h-6 rounded-full bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-xs font-bold flex items-center justify-center tabular-nums">
+                      {idx + 1}
                     </span>
+                    <span className="text-xs sm:text-[13px] font-semibold text-stone-800 dark:text-stone-200 leading-snug">
+                      {stepText}
+                    </span>
+                  </div>
+                ))}
+              </div>
 
-                    <div className="flex flex-col sm:flex-row items-stretch justify-center gap-2 sm:gap-1.5">
-                      {level.frameworkSteps.map((step: any, idx: number) => {
-                        const stepNum = typeof step === 'object' && step?.stepNumber ? step.stepNumber : idx + 1;
-                        const rawText = typeof step === 'string' ? step : (step?.name || step?.description || `Step ${stepNum}`);
-                        const hasColon = typeof rawText === 'string' && rawText.includes(':');
-                        const stepTitle = hasColon ? rawText.split(':')[0].replace(/^[0-9]+\.\s*/, '') : rawText.replace(/^[0-9]+\.\s*/, '');
-                        const stepDesc = hasColon
-                          ? rawText.split(':').slice(1).join(':').trim()
-                          : (typeof step === 'object' && step?.description ? step.description : null);
+              {/* 1 Everyday Reactive vs. Calm Example (both boxes translated in-place) */}
+              <div className="space-y-2.5 pt-1">
+                <p className="text-xs font-medium text-stone-500 dark:text-stone-400">
+                  Example:{' '}
+                  {activeLearnTr
+                    ? activeLearnTr.exampleSituation
+                    : learnCard.framework.example.situation}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="rounded-2xl border border-rose-200/90 dark:border-rose-900/60 bg-rose-50/45 dark:bg-rose-950/25 p-3.5 space-y-1">
+                    <div className="flex items-center gap-1.5 text-rose-700 dark:text-rose-400 text-xs font-semibold">
+                      <XCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Reactive</span>
+                    </div>
+                    <p className="text-[13px] sm:text-sm text-stone-800 dark:text-stone-200 leading-relaxed">
+                      “{activeLearnTr ? activeLearnTr.exampleReactive : learnCard.framework.example.reactive}”
+                    </p>
+                  </div>
 
-                        const isLast = idx === level.frameworkSteps.length - 1;
+                  <div className="rounded-2xl border border-emerald-200/90 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/25 p-3.5 space-y-1">
+                    <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 text-xs font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Calm</span>
+                    </div>
+                    <p className="text-[13px] sm:text-sm font-medium text-stone-900 dark:text-stone-100 leading-relaxed">
+                      “{activeLearnTr ? activeLearnTr.exampleCalm : learnCard.framework.example.calm}”
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Single Primary CTA to Begin Practice 1 / 6 */}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={handleStartPractice}
+                  className="w-full py-3.5 px-6 rounded-2xl bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white text-white dark:text-stone-900 font-display font-semibold text-base shadow-[0_3px_0_0_rgba(12,10,9,0.45)] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <span>Got it, Let’s Practice</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* ============================================================
+              EXERCISES 1 / 6 TO 6 / 6 (100% STATIC TAP-ONLY GAME)
+             ============================================================ */}
+          {phase === 'practice' && (
+            <div className="space-y-6">
+              {/* Card Header Row: Quiet Exercise Label + Compact Inline Translate Toggle */}
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs font-semibold tracking-wide text-stone-500 dark:text-stone-400">
+                  {learnCard.framework.name} · {currentExercise.label}
+                  {isTranslated && translatedCard ? ` · ${translatedCard.languageLabel}` : ''}
+                </p>
+                {renderTranslateToggle()}
+              </div>
+
+              {translateError && (
+                <p className="text-xs text-amber-700 dark:text-amber-400">
+                  {translateError}
+                </p>
+              )}
+
+              {/* Situation & Question (Translated cleanly in-place inside its exact box) */}
+              <div className="space-y-2">
+                <h2 className="text-lg sm:text-[21px] font-display font-bold tracking-tight text-stone-900 dark:text-stone-50 leading-snug">
+                  {displayPracticeSituation}
+                </h2>
+                <p className="text-sm font-medium text-stone-500 dark:text-stone-400">
+                  {displayPracticePrompt}
+                </p>
+              </div>
+
+              {/* Exercise 3 — Reactive Quote Box */}
+              {currentExercise.type === 'fix_reactive' && (
+                <div className="rounded-2xl border border-rose-200/90 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/25 px-4 py-3.5 space-y-1">
+                  <div className="flex items-center gap-1.5 text-rose-700 dark:text-rose-400 text-xs font-semibold">
+                    <XCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Reactive reply</span>
+                  </div>
+                  <p className="text-[15px] sm:text-base font-medium text-stone-900 dark:text-stone-100 leading-relaxed">
+                    “{activeChoiceTr?.reactiveQuote || currentExercise.reactiveQuote}”
+                  </p>
+                </div>
+              )}
+
+              {/* Exercises 1, 3, 6 — Tappable Choice Cards (every option translated in its own button) */}
+              {(currentExercise.type === 'quick_spot' ||
+                currentExercise.type === 'fix_reactive' ||
+                currentExercise.type === 'final_boss') && (
+                <div className="space-y-3" role="radiogroup" aria-label={displayPracticePrompt}>
+                  {currentExercise.options.map((option) => {
+                    const isSelected = selectedChoiceId === option.id;
+                    const isBestSolved = stepSolved && option.isBest;
+                    const isWrongSelected = isSelected && !option.isBest;
+                    const optionDisplayText = activeChoiceTr?.options[option.id]?.text || option.text;
+
+                    let cardClasses =
+                      'border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 hover:border-stone-400 dark:hover:border-stone-500 text-stone-800 dark:text-stone-100 shadow-[0_2px_0_0_rgba(214,211,209,0.85)] dark:shadow-[0_2px_0_0_rgba(41,37,36,0.9)]';
+
+                    if (isBestSolved) {
+                      cardClasses =
+                        'border-emerald-500 dark:border-emerald-500 bg-emerald-50/75 dark:bg-emerald-950/40 text-stone-900 dark:text-stone-50 shadow-[0_2px_0_0_rgba(16,185,129,0.35)]';
+                    } else if (isWrongSelected) {
+                      cardClasses =
+                        'border-amber-400 dark:border-amber-500 bg-amber-50/75 dark:bg-amber-950/35 text-stone-900 dark:text-stone-50 shadow-[0_2px_0_0_rgba(245,158,11,0.3)]';
+                    } else if (stepSolved) {
+                      cardClasses =
+                        'border-stone-200/70 dark:border-stone-800 bg-stone-50/50 dark:bg-stone-900/50 text-stone-400 dark:text-stone-500 shadow-none';
+                    }
+
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        disabled={stepSolved}
+                        onClick={() =>
+                          handleSelectChoice(option, currentExercise.type === 'final_boss')
+                        }
+                        className={`w-full min-h-[58px] text-left rounded-2xl border px-4 py-3.5 transition-all flex items-start justify-between gap-3 ${
+                          stepSolved
+                            ? 'cursor-default'
+                            : 'cursor-pointer active:translate-y-[2px] active:shadow-none'
+                        } ${cardClasses}`}
+                      >
+                        <span className="text-[15px] leading-relaxed font-medium">
+                          {optionDisplayText}
+                        </span>
+                        {isBestSolved && (
+                          <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                        )}
+                        {isWrongSelected && (
+                          <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Exercises 2 & 5 — Fill the Missing Word (Sentence + Blanks + Word Chips translated in-place) */}
+              {(currentExercise.type === 'fill_blank' ||
+                currentExercise.type === 'word_bridge') && (() => {
+                const allFilled =
+                  filledBlanks.length === currentExercise.answers.length &&
+                  filledBlanks.every((s) => s !== null);
+
+                const visualTokens = activeFillTr
+                  ? activeFillTr.sentenceTokens
+                  : currentExercise.segments.flatMap((seg, segIdx) => {
+                      const list: Array<
+                        | { type: 'text'; value: string }
+                        | { type: 'blank'; blankIndex: number }
+                      > = [];
+                      if (seg) list.push({ type: 'text', value: seg });
+                      if (segIdx < currentExercise.answers.length) {
+                        list.push({ type: 'blank', blankIndex: segIdx });
+                      }
+                      return list;
+                    });
+
+                const visualBlankOrder = visualTokens
+                  .filter((t): t is { type: 'blank'; blankIndex: number } => t.type === 'blank')
+                  .map((t) => t.blankIndex);
+                const nextEmptyBlankIndex = visualBlankOrder.find(
+                  (idx) => filledBlanks[idx] === null
+                );
+
+                return (
+                  <div className="space-y-5">
+                    <div
+                      className={`rounded-2xl border p-5 transition-colors leading-[2.1] text-base sm:text-[17px] font-medium ${
+                        stepSolved
+                          ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/45 dark:bg-emerald-950/25 text-stone-900 dark:text-stone-50'
+                          : allFilled
+                            ? 'border-amber-300 dark:border-amber-800 bg-amber-50/45 dark:bg-amber-950/20 text-stone-900 dark:text-stone-50'
+                            : 'border-stone-200 dark:border-stone-800 bg-[#FAF9F6] dark:bg-stone-950 text-stone-800 dark:text-stone-100'
+                      }`}
+                    >
+                      <span>“</span>
+                      {visualTokens.map((token, tokIdx) => {
+                        if (token.type === 'text') {
+                          return <span key={`txt-${tokIdx}`}>{token.value}</span>;
+                        }
+
+                        const blankIdx = token.blankIndex;
+                        const chipId = filledBlanks[blankIdx];
+                        const rawWord = chipId
+                          ? currentExercise.wordBank.find((w) => w.id === chipId)?.word
+                          : null;
+                        const chipWord =
+                          chipId && activeFillTr?.wordBank[chipId]
+                            ? activeFillTr.wordBank[chipId]
+                            : rawWord;
+                        const isActiveSlot = blankIdx === nextEmptyBlankIndex;
 
                         return (
-                          <React.Fragment key={idx}>
-                            <div className="flex-1 p-3.5 rounded-xl bg-zinc-50 border border-zinc-200 flex flex-col justify-between space-y-1.5 text-center">
-                              <div className="flex items-center justify-center gap-1.5">
-                                <span className="w-5 h-5 rounded-full bg-zinc-900 text-white text-[10px] font-mono font-bold flex items-center justify-center shrink-0">
-                                  {stepNum}
-                                </span>
-                                <span className="text-xs font-display font-bold text-zinc-900">
-                                  {stepTitle}
-                                </span>
-                              </div>
-                              {stepDesc && (
-                                <p className="text-[11px] text-zinc-600 leading-snug">
-                                  {stepDesc}
-                                </p>
-                              )}
-                            </div>
+                          <button
+                            key={`blk-${blankIdx}`}
+                            type="button"
+                            disabled={!chipWord || stepSolved}
+                            onClick={() => handleClearBlankSlot(blankIdx)}
+                            aria-label={
+                              chipWord
+                                ? `Remove ${chipWord} from blank ${blankIdx + 1}`
+                                : `Blank ${blankIdx + 1}`
+                            }
+                            className={`inline-flex items-center justify-center min-w-[88px] px-3 py-0.5 mx-1 rounded-xl border text-[15px] font-semibold align-baseline transition-all ${
+                              chipWord
+                                ? stepSolved
+                                  ? 'border-emerald-500 bg-emerald-100/90 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-100 cursor-default'
+                                  : allFilled
+                                    ? 'border-amber-400 bg-amber-100/90 dark:bg-amber-900/50 text-amber-950 dark:text-amber-100 cursor-pointer hover:bg-amber-200/80'
+                                    : 'border-stone-900 dark:border-stone-200 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-50 cursor-pointer shadow-[0_1.5px_0_0_rgba(28,25,23,0.18)]'
+                                : isActiveSlot
+                                  ? 'border-stone-500 border-dashed bg-white dark:bg-stone-900 text-stone-400 cursor-default'
+                                  : 'border-stone-300 dark:border-stone-700 border-dashed bg-white/70 dark:bg-stone-900/60 text-stone-300 dark:text-stone-600 cursor-default'
+                            }`}
+                          >
+                            {chipWord || '_____'}
+                          </button>
+                        );
+                      })}
+                      <span>”</span>
+                    </div>
 
-                            {!isLast && (
-                              <div className="hidden sm:flex items-center justify-center text-zinc-400 font-mono text-sm">
-                                →
-                              </div>
-                            )}
-                          </React.Fragment>
+                    <div className="flex flex-wrap gap-2.5">
+                      {currentExercise.wordBank.map((chip) => {
+                        const isUsed = filledBlanks.includes(chip.id);
+                        const chipLabel = activeFillTr?.wordBank[chip.id] || chip.word;
+                        return (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            disabled={isUsed || stepSolved}
+                            onClick={() => handleTapWordChip(chip.id, currentExercise)}
+                            className={`px-4 py-2.5 rounded-2xl border text-[15px] font-semibold transition-all ${
+                              isUsed
+                                ? 'border-stone-200/70 dark:border-stone-800 bg-stone-100 dark:bg-stone-800/50 text-transparent select-none shadow-none cursor-default'
+                                : stepSolved
+                                  ? 'border-stone-200/70 dark:border-stone-800 bg-stone-50 dark:bg-stone-900 text-stone-400 shadow-none cursor-default'
+                                  : 'border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100 hover:border-stone-400 dark:hover:border-stone-500 shadow-[0_2px_0_0_rgba(214,211,209,0.9)] dark:shadow-[0_2px_0_0_rgba(41,37,36,0.9)] active:translate-y-[2px] active:shadow-none cursor-pointer'
+                            }`}
+                          >
+                            {chipLabel}
+                          </button>
                         );
                       })}
                     </div>
                   </div>
-                )}
+                );
+              })()}
 
-                {/* Why It Works & When To Use */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div className="p-4 rounded-xl bg-emerald-50/50 border border-emerald-200/80 space-y-1">
-                    <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-emerald-800 flex items-center gap-1.5">
-                      <Lightbulb className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Why This Works</span>
-                    </span>
-                    <p className="text-xs text-zinc-700 leading-relaxed">
-                      {(level as any)?.whyItWorks ||
-                        level?.introduction?.whyItMatters ||
-                        'Eliminates mental wandering and gives the listener an immediate focal point.'}
-                    </p>
-                  </div>
+              {/* Exercise 4 — Build the Calm Reply (Every Word-Tile translated in its own chip) */}
+              {currentExercise.type === 'build_reply' && (() => {
+                const allPlaced =
+                  arrangedTileIds.length === currentExercise.correctTiles.length;
 
-                  <div className="p-4 rounded-xl bg-sky-50/50 border border-sky-200/80 space-y-1">
-                    <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-sky-800 flex items-center gap-1.5">
-                      <HelpCircle className="w-3.5 h-3.5 text-sky-600" />
-                      <span>When To Use</span>
-                    </span>
-                    <p className="text-xs text-zinc-700 leading-relaxed">
-                      {typeof level?.whenToUse === 'string'
-                        ? level.whenToUse
-                        : Array.isArray((level?.whenToUse as any)?.idealSituations)
-                          ? (level.whenToUse as any).idealSituations.join(', ')
-                          : 'Executive updates, interview questions, team syncs, and spontaneous explanations.'}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* SCENE 2: CONCRETE EXAMPLES (WEAK VS STRONG) */}
-            {scene === 'EXAMPLES' && (
-              <div className="space-y-4 py-2">
-                <div className="text-center space-y-1">
-                  <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-500 font-semibold block">
-                    Concrete Contrast
-                  </span>
-                  <h2 className="text-xl sm:text-2xl font-display font-bold text-zinc-900">
-                    Weak Answer vs. Strong Answer
-                  </h2>
-                </div>
-
-                {level?.frameworkExamples && level.frameworkExamples.length > 0 ? (
-                  (() => {
-                    const ex = level.frameworkExamples[0] as any;
-                    const scenarioText = ex.scenario || ex.context || 'Communication Challenge';
-                    const promptText = ex.question || ex.prompt;
-                    const weakText = ex.weakAnswer || ex.weakResponse || 'Unstructured wandering answer...';
-                    const weakCritiqueText = ex.weaknessExplanation || ex.weakCritique || 'Lack of focal point and wandering reasoning.';
-                    const strongText = ex.strongAnswer || ex.strongResponse || 'Direct, structured answer leading with the core takeaway.';
-                    const strongBreakdownText = ex.whyItWorked || ex.strongBreakdown || 'Led with the conclusion, followed by structured justification.';
-
-                    return (
-                      <div className="space-y-3 max-w-2xl mx-auto">
-                        {/* Scenario header */}
-                        <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200 text-center">
-                          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block mb-0.5">
-                            Scenario Context
-                          </span>
-                          <p className="text-xs sm:text-sm font-medium text-zinc-800">
-                            {scenarioText}
-                          </p>
-                          {promptText && (
-                            <div className="mt-1">
-                              <p className="text-xs text-zinc-900 font-mono font-semibold">
-                                Q: "{promptText}"
-                              </p>
-                              <QuestionTranslator questionText={promptText} variant="neutral" />
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          {/* Weak Answer */}
-                          <div className="p-4 rounded-xl bg-rose-50/60 border border-rose-200 space-y-2">
-                            <div className="flex items-center gap-1.5 text-rose-700 text-xs font-mono font-bold uppercase tracking-wider">
-                              <XCircle className="w-4 h-4" />
-                              <span>Weak Answer (Wandering)</span>
-                            </div>
-                            <p className="text-xs sm:text-sm text-zinc-700 italic leading-relaxed">
-                              "{weakText}"
-                            </p>
-                            <div className="pt-1.5 border-t border-rose-200/80 text-[11px] text-rose-800">
-                              <strong>Why it failed:</strong> {weakCritiqueText}
-                            </div>
-                          </div>
-
-                          {/* Strong Answer */}
-                          <div className="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-2">
-                            <div className="flex items-center gap-1.5 text-emerald-800 text-xs font-mono font-bold uppercase tracking-wider">
-                              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                              <span>Strong Answer ({level?.frameworkName || 'Framework'})</span>
-                            </div>
-                            <p className="text-xs sm:text-sm text-zinc-900 font-medium leading-relaxed">
-                              "{strongText}"
-                            </p>
-                            <div className="pt-1.5 border-t border-emerald-200/80 text-[11px] text-emerald-800">
-                              <strong>Why it worked:</strong> {strongBreakdownText}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()
-                ) : (
-                  <div className="p-6 rounded-2xl bg-zinc-50 border border-zinc-200 text-center">
-                    <p className="text-sm text-zinc-600">
-                      Study how leading with the punchline creates instant confidence compared to meandering narratives.
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* SCENE 3: COMMON MISTAKES & PRINCIPLE */}
-            {scene === 'MISTAKES' && (
-              <div className="space-y-4 py-2">
-                <div className="text-center space-y-1">
-                  <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-500 font-semibold block">
-                    Execution Traps & Principles
-                  </span>
-                  <h2 className="text-xl sm:text-2xl font-display font-bold text-zinc-900">
-                    What to Avoid
-                  </h2>
-                </div>
-
-                <div className="space-y-2 max-w-xl mx-auto">
-                  {(level?.commonMistakes && level.commonMistakes.length > 0
-                    ? level.commonMistakes
-                    : [
-                        'Giving excessive backstory before delivering the punchline',
-                        'Using vague adjectives instead of concrete evidence',
-                        'Failing to restate the core conclusion at the end'
-                      ]
-                  ).map((mistake, idx) => (
+                return (
+                  <div className="space-y-5">
                     <div
-                      key={idx}
-                      className="p-3 rounded-xl bg-zinc-50 border border-zinc-200 flex items-start gap-3 text-xs text-zinc-700 leading-relaxed"
+                      className={`min-h-[84px] rounded-2xl border p-4 transition-colors flex flex-col justify-between gap-3 ${
+                        stepSolved
+                          ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/45 dark:bg-emerald-950/25'
+                          : allPlaced
+                            ? 'border-amber-300 dark:border-amber-800 bg-amber-50/45 dark:bg-amber-950/20'
+                            : 'border-stone-200 dark:border-stone-800 bg-[#FAF9F6] dark:bg-stone-950'
+                      }`}
                     >
-                      <span className="w-5 h-5 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center shrink-0 font-mono text-[10px] font-bold mt-0.5">
-                        {idx + 1}
-                      </span>
-                      <span>{mistake}</span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Key Principle Card */}
-                {level?.keyPrinciple && (
-                  <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200 text-center max-w-xl mx-auto space-y-1">
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-amber-800 font-bold">
-                      Key Principle
-                    </span>
-                    <h3 className="text-sm sm:text-base font-display font-bold text-zinc-900">
-                      "{level.keyPrinciple.rule}"
-                    </h3>
-                    <p className="text-xs text-zinc-600">
-                      {level.keyPrinciple.explanation}
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* SCENE 4: DYNAMIC AI EXERCISE / PRACTICE */}
-            {scene === 'CHALLENGE' && (
-              <div className="w-full space-y-4">
-                {/* Practice Header with 3 Mandatory Exercise Steps or Infinite Badge */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-3">
-                  <div className="flex items-center gap-3">
-                    {exerciseIndex <= totalMandatory ? (
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-mono uppercase tracking-wider text-zinc-800 font-bold">
-                          Mandatory Exercises:
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          {[1, 2, 3].map((step) => {
-                            const isDone = step < exerciseIndex || (step === 3 && isMandatoryComplete);
-                            const isCurrent = step === exerciseIndex && !isMandatoryComplete;
+                      {arrangedTileIds.length === 0 ? (
+                        <p className="text-sm text-stone-400 dark:text-stone-500 my-auto">
+                          {displayPracticePrompt}
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          {arrangedTileIds.map((tileId) => {
+                            const tile = currentExercise.shuffledTiles.find(
+                              (t) => t.id === tileId
+                            );
+                            if (!tile) return null;
+                            const tileLabel = activeBuildTr?.tiles[tile.id] || tile.text;
                             return (
-                              <div
-                                key={step}
-                                className={`flex items-center justify-center w-6 h-6 rounded-full text-[11px] font-mono font-bold transition-all ${
-                                  isDone
-                                    ? 'bg-emerald-600 text-white'
-                                    : isCurrent
-                                    ? 'bg-zinc-900 text-white ring-2 ring-zinc-300'
-                                    : 'bg-zinc-200 text-zinc-500'
+                              <button
+                                key={tile.id}
+                                type="button"
+                                disabled={stepSolved}
+                                onClick={() => handleRemoveArrangedTile(tile.id)}
+                                className={`px-3.5 py-2 rounded-xl border text-[15px] font-semibold transition-all ${
+                                  stepSolved
+                                    ? 'border-emerald-500 bg-emerald-100/90 dark:bg-emerald-900/60 text-emerald-950 dark:text-emerald-100 cursor-default'
+                                    : allPlaced
+                                      ? 'border-amber-400 bg-amber-100/90 dark:bg-amber-900/50 text-amber-950 dark:text-amber-100 cursor-pointer hover:bg-amber-200/70'
+                                      : 'border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-[0_2px_0_0_rgba(214,211,209,0.85)] active:translate-y-[1px] active:shadow-none cursor-pointer'
                                 }`}
                               >
-                                {isDone ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : step}
-                              </div>
+                                {tileLabel}
+                              </button>
                             );
                           })}
                         </div>
-                        <span className="text-[11px] font-mono text-zinc-500 ml-1">
-                          ({Math.min(exerciseIndex, totalMandatory)} of 3)
-                        </span>
-                      </div>
+                      )}
+
+                      {arrangedTileIds.length > 0 && !stepSolved && (
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sound.playClick();
+                              setArrangedTileIds([]);
+                            }}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Clear</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2.5">
+                      {currentExercise.shuffledTiles.map((tile) => {
+                        const isPlaced = arrangedTileIds.includes(tile.id);
+                        const tileLabel = activeBuildTr?.tiles[tile.id] || tile.text;
+                        return (
+                          <button
+                            key={tile.id}
+                            type="button"
+                            disabled={isPlaced || stepSolved}
+                            onClick={() => handleTapBankTile(tile.id, currentExercise)}
+                            className={`px-3.5 py-2.5 rounded-2xl border text-[15px] font-semibold transition-all ${
+                              isPlaced
+                                ? 'border-stone-200/70 dark:border-stone-800 bg-stone-100 dark:bg-stone-800/50 text-transparent select-none shadow-none cursor-default'
+                                : 'border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-100 hover:border-stone-400 dark:hover:border-stone-500 shadow-[0_2px_0_0_rgba(214,211,209,0.9)] dark:shadow-[0_2px_0_0_rgba(41,37,36,0.9)] active:translate-y-[2px] active:shadow-none cursor-pointer'
+                            }`}
+                          >
+                            {tileLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Instant Green / Amber Dopamine Feedback Banner (translated in-place) */}
+              {feedbackBanner && (
+                <div
+                  className={`rounded-2xl border px-4 py-3.5 space-y-1 text-sm leading-relaxed animate-subtle-fade ${
+                    feedbackBanner.isCorrect
+                      ? 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/80 dark:bg-emerald-950/35 text-emerald-950 dark:text-emerald-100'
+                      : 'border-amber-200 dark:border-amber-900/70 bg-amber-50/80 dark:bg-amber-950/35 text-amber-950 dark:text-amber-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-semibold">
+                    {feedbackBanner.isCorrect ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     ) : (
-                      <div className="flex items-center gap-2">
-                        <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 text-[11px] font-mono font-bold flex items-center gap-1.5">
-                          <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-                          <span>Infinite Practice · Exercise {exerciseIndex}</span>
-                        </span>
-                      </div>
+                      <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                     )}
+                    <span>{feedbackBanner.title}</span>
                   </div>
-
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-mono text-zinc-500 hidden sm:inline">
-                      Target: <strong className="text-zinc-800">{level?.frameworkFormula || level?.frameworkName}</strong>
-                    </span>
-                    {isMandatoryComplete && (
-                      <button
-                        type="button"
-                        disabled={isNavigatingNext}
-                        onClick={handleAdvanceToNextLesson}
-                        className="px-3 py-1 rounded-lg bg-zinc-900 text-white text-xs font-mono font-bold hover:bg-zinc-800 flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
-                      >
-                        {isNavigatingNext ? (
-                          <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                        ) : (
-                          <>
-                            <span>Next Lesson</span>
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Scenario / Dynamic AI Challenge Card */}
-                {isGeneratingExercise ? (
-                  <div className="p-8 sm:p-10 rounded-2xl bg-zinc-50 border border-zinc-200 text-center space-y-3 animate-pulse">
-                    <div className="w-8 h-8 border-2 border-zinc-800 border-t-transparent rounded-full animate-spin mx-auto" />
-                    <div className="space-y-1">
-                      <h4 className="text-sm font-display font-bold text-zinc-900">
-                        Generating Dynamic AI Scenario...
-                      </h4>
-                      <p className="text-xs text-zinc-500 font-mono">
-                        Sākshi AI is tailoring a fresh real-world scenario for {level?.frameworkName || 'this level'} ({exerciseIndex <= 3 ? `Exercise ${exerciseIndex} of 3` : `Exercise ${exerciseIndex}`})
-                      </p>
-                    </div>
-                  </div>
-                ) : generationError ? (
-                  <div className="p-6 rounded-2xl bg-rose-50 border border-rose-200 text-center space-y-3">
-                    <p className="text-xs text-rose-700 font-mono">{generationError}</p>
-                    <button
-                      type="button"
-                      onClick={() => loadDynamicExercise(exerciseIndex)}
-                      className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold font-display uppercase tracking-wider transition-all cursor-pointer inline-flex items-center gap-1.5"
-                    >
-                      <RotateCw className="w-3.5 h-3.5" />
-                      <span>Retry Scenario Generation</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="p-4 sm:p-5 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-200 text-zinc-800 font-bold uppercase tracking-wider">
-                          {currentExercise?.context || level?.exercise?.title || 'Realistic Scenario'}
-                        </span>
-                        <span className="text-[10px] font-mono text-zinc-500">
-                          {exerciseIndex <= 3 ? `Challenge ${exerciseIndex} of 3` : `Infinite Drill #${exerciseIndex}`}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {(currentExercise?.frameworkGuidance || level?.frameworkFormula) && (
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">
-                            Formula: {currentExercise?.frameworkGuidance || level?.frameworkFormula}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => loadDynamicExercise(exerciseIndex)}
-                          title="Generate a fresh scenario variation"
-                          className="text-[11px] font-mono text-zinc-500 hover:text-zinc-800 flex items-center gap-1 cursor-pointer"
-                        >
-                          <RotateCw className="w-3 h-3" />
-                          <span className="hidden sm:inline">Refresh</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Relatable Story / Story Context */}
-                    {currentExercise?.scenario && currentExercise.scenario !== currentExercise.prompt && (
-                      <div className="p-3.5 rounded-xl bg-white border border-zinc-200/80 shadow-2xs space-y-1">
-                        <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 font-bold block">
-                          Relatable Situation
-                        </span>
-                        <p className="text-xs sm:text-sm text-zinc-800 leading-relaxed italic">
-                          "{currentExercise.scenario}"
-                        </p>
-                      </div>
-                    )}
-
-                    {/* The Psychological Challenge */}
-                    <div className="space-y-1">
-                      <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-800 font-bold block">
-                        The Challenge
-                      </span>
-                      <h3 className="text-base sm:text-lg font-display font-bold text-zinc-900 leading-snug">
-                        {currentExercise?.prompt || level?.exercise?.prompt || 'How do you respond with psychological maturity, validation, and clear communication?'}
-                      </h3>
-                    </div>
-
-                    {currentExercise?.hint && (
-                      <p className="text-[11px] text-zinc-600 flex items-center gap-1.5 pt-0.5 font-mono">
-                        <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                        <span>Psychological Key: {currentExercise.hint}</span>
-                      </p>
-                    )}
-
-                    {/* Translate Question option directly underneath the dynamic challenge */}
-                    <QuestionTranslator
-                      questionText={`${currentExercise?.scenario ? `Situation: ${currentExercise.scenario}\n` : ''}Challenge: ${currentExercise?.prompt || level?.exercise?.prompt || ''}`}
-                      variant="neutral"
-                    />
-                  </div>
-                )}
-
-                {/* User Input or Feedback */}
-                {!evaluationFeedback ? (
-                  <div className="space-y-3">
-                    <div className="relative">
-                      <textarea
-                        value={typedResponse}
-                        onChange={(e) => setTypedResponse(e.target.value)}
-                        placeholder={
-                          currentExercise?.placeholder
-                            ? currentExercise.placeholder
-                            : `Respond with empathy, emotional stability, and ${level?.frameworkName || 'clarity'}...`
-                        }
-                        rows={4}
-                        className="w-full rounded-xl bg-white border border-zinc-300 p-3.5 text-sm text-zinc-900 placeholder-zinc-400 focus:outline-none focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900 transition-all resize-none shadow-2xs"
-                      />
-
-                      {/* Mic Button inside input */}
-                      <button
-                        type="button"
-                        onClick={toggleSpeechRecognition}
-                        className={`absolute right-3 bottom-3 p-2 rounded-lg transition-all flex items-center gap-1.5 text-xs font-medium cursor-pointer ${
-                          isRecording
-                            ? 'bg-rose-600 text-white animate-pulse'
-                            : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200 hover:text-zinc-950'
-                        }`}
-                        title={isRecording ? 'Stop Recording' : 'Speak your answer'}
-                      >
-                        {isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                        <span>{isRecording ? 'Listening...' : 'Speak'}</span>
-                      </button>
-                    </div>
-
-                    {recognitionError && (
-                      <p className="text-xs text-rose-600 flex items-center gap-1 px-1">
-                        <AlertCircle className="w-3.5 h-3.5" />
-                        <span>{recognitionError}</span>
-                      </p>
-                    )}
-
-                    <div className="flex items-center justify-between pt-1">
-                      <button
-                        type="button"
-                        onClick={() => openAiWithPrompt('Can you give me an example answer for this exercise?')}
-                        className="text-xs font-mono text-zinc-600 hover:text-zinc-950 flex items-center gap-1 cursor-pointer"
-                      >
-                        <Lightbulb className="w-3.5 h-3.5" />
-                        <span>Need a hint? Ask Sākshi</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleChallengeSubmit}
-                        disabled={!typedResponse.trim() || isEvaluating || isGeneratingExercise}
-                        className="px-6 py-2.5 rounded-xl bg-zinc-900 text-white font-display font-bold text-xs uppercase tracking-wider hover:bg-zinc-800 active:scale-95 disabled:opacity-40 disabled:pointer-events-none transition-all shadow-xs flex items-center gap-2 cursor-pointer"
-                      >
-                        {isEvaluating ? (
-                          <>
-                            <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                            <span>Evaluating Framework...</span>
-                          </>
-                        ) : (
-                          <>
-                            <span>Evaluate Answer</span>
-                            <ChevronRight className="w-4 h-4" />
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  /* AI Evaluation Display Card */
-                  <div className="p-4 sm:p-5 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-4 animate-subtle-fade">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-3">
-                      <div className="flex items-center gap-2">
-                        <Sparkles className="w-4 h-4 text-zinc-700" />
-                        <span className="text-xs font-mono font-semibold uppercase tracking-wider text-zinc-900">
-                          Sākshi EQ & Communication Assessment · Challenge {exerciseIndex}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-zinc-900 text-white font-bold">
-                          EQ Score: {evaluationFeedback.score}%
-                        </span>
-                        <span className="text-xs font-mono px-2 py-0.5 rounded bg-white border border-zinc-200 text-zinc-800">
-                          Clarity & Tone: {evaluationFeedback.clarityRating}
-                        </span>
-                        <span className="text-xs font-mono px-2 py-0.5 rounded bg-white border border-zinc-200 text-zinc-800">
-                          Maturity: {evaluationFeedback.structureRating}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Summary */}
-                    <p className="text-sm text-zinc-800 font-medium leading-relaxed">
-                      "{evaluationFeedback.summary}"
-                    </p>
-
-                    {/* Strengths & Improvement */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                      {evaluationFeedback.strengths && evaluationFeedback.strengths.length > 0 && (
-                        <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-1">
-                          <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-800 font-bold flex items-center gap-1">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>Emotional Strengths & Presence</span>
-                          </span>
-                          <ul className="text-xs text-zinc-700 space-y-0.5 list-disc list-inside">
-                            {evaluationFeedback.strengths.map((s, idx) => (
-                              <li key={idx}>{s}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      {evaluationFeedback.improvements && evaluationFeedback.improvements.length > 0 && (
-                        <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-200 space-y-1">
-                          <span className="text-[10px] font-mono uppercase tracking-wider text-amber-800 font-bold flex items-center gap-1">
-                            <Lightbulb className="w-3.5 h-3.5 text-amber-600" />
-                            <span>Psychological Growth Point</span>
-                          </span>
-                          <ul className="text-xs text-zinc-700 space-y-0.5 list-disc list-inside">
-                            {evaluationFeedback.improvements.map((imp, idx) => (
-                              <li key={idx}>{imp}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Model Better Version */}
-                    {evaluationFeedback.betterVersion && (
-                      <div className="p-3.5 rounded-xl bg-white border border-zinc-200 space-y-1">
-                        <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 font-bold block">
-                          Emotionally Mature Model Response ({level?.frameworkName || 'Framework'})
-                        </span>
-                        <p className="text-xs text-zinc-800 italic leading-relaxed">
-                          "{evaluationFeedback.betterVersion}"
-                        </p>
-                      </div>
-                    )}
-
-                    {/* Mandatory Completion Announcement if step 3 completed */}
-                    {exerciseIndex === totalMandatory && (
-                      <div className="p-3.5 rounded-xl bg-emerald-100/70 border border-emerald-300 text-emerald-900 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
-                          <span className="text-xs font-display font-bold">
-                            All 3 Mandatory Exercises Complete! Level {levelNumber} Mastered.
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setShowCompletionModal(true)}
-                          className="text-[11px] font-mono font-bold text-emerald-800 hover:text-emerald-950 underline shrink-0 cursor-pointer"
-                        >
-                          View Completion Choices
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Bottom Actions based on Exercise Stage */}
-                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-zinc-200">
-                      <div className="flex items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            sound.playClick();
-                            setEvaluationFeedback(null);
-                          }}
-                          className="text-xs font-mono text-zinc-500 hover:text-zinc-900 underline cursor-pointer"
-                        >
-                          Try Another Answer
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => openAiWithPrompt('How can I make this answer sound even crisper?')}
-                          className="text-xs font-mono text-zinc-700 hover:text-zinc-950 flex items-center gap-1 cursor-pointer"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5" />
-                          <span>Discuss with Sākshi</span>
-                        </button>
-                      </div>
-
-                      {/* Primary Action Button */}
-                      {exerciseIndex < totalMandatory ? (
-                        <button
-                          type="button"
-                          onClick={handleProceedToNextExercise}
-                          className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white font-display font-bold text-xs uppercase tracking-wider active:scale-95 transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer"
-                        >
-                          <span>Proceed to Exercise {exerciseIndex + 1} of 3</span>
-                          <ArrowRight className="w-4 h-4" />
-                        </button>
-                      ) : exerciseIndex === totalMandatory ? (
-                        <div className="flex items-center gap-2 w-full sm:w-auto">
-                          <button
-                            type="button"
-                            onClick={handleStartInfinitePractice}
-                            className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-white border border-zinc-300 hover:bg-zinc-100 text-zinc-800 font-display font-bold text-xs uppercase tracking-wider transition-all shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-                            <span>Practice More</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isNavigatingNext}
-                            onClick={handleAdvanceToNextLesson}
-                            className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs uppercase tracking-wider active:scale-95 transition-all shadow-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-                          >
-                            {isNavigatingNext ? (
-                              <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                            ) : (
-                              <>
-                                <span>Next Lesson</span>
-                                <ArrowRight className="w-4 h-4" />
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      ) : (
-                        /* Infinite mode actions */
-                        <div className="flex items-center gap-2 w-full sm:w-auto">
-                          <button
-                            type="button"
-                            onClick={handleStartInfinitePractice}
-                            className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white font-display font-bold text-xs uppercase tracking-wider transition-all shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                            <span>Another Drill (#{exerciseIndex + 1})</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isNavigatingNext}
-                            onClick={handleAdvanceToNextLesson}
-                            className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs uppercase tracking-wider active:scale-95 transition-all shadow-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-                          >
-                            {isNavigatingNext ? (
-                              <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                            ) : (
-                              <>
-                                <span>Next Lesson</span>
-                                <ArrowRight className="w-4 h-4" />
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* SCENE 5: COMPLETE — LEVEL MASTERED CHOICE */}
-            {scene === 'COMPLETE' && (
-              <div className="text-center space-y-4 py-8 animate-subtle-fade">
-                <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center mx-auto text-emerald-700 shadow-xs">
-                  <Check className="w-7 h-7 stroke-[2.5]" />
-                </div>
-
-                <div className="space-y-1">
-                  <span className="text-xs font-mono uppercase tracking-wider text-emerald-700 font-bold">
-                    3 of 3 Exercises Mastered
-                  </span>
-                  <h2 className="text-2xl sm:text-3xl font-display font-bold text-zinc-900">
-                    Level {levelNumber < 10 ? '0' + levelNumber : levelNumber}: {level?.title}
-                  </h2>
-                </div>
-
-                {(level?.keyPrinciple?.closingReflection || level?.keyPrinciple?.rule) && (
-                  <p className="text-sm text-zinc-600 max-w-md mx-auto leading-relaxed">
-                    {level.keyPrinciple.closingReflection || level.keyPrinciple.rule}
+                  <p className="text-stone-700 dark:text-stone-300 pl-6">
+                    {feedbackBanner.detail}
                   </p>
+                </div>
+              )}
+
+              {/* Single Primary Bottom Action Button */}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  disabled={!stepSolved || isCompleting}
+                  onClick={handleNextOrFinish}
+                  className={`w-full py-3.5 px-6 rounded-2xl font-display font-semibold text-base transition-all flex items-center justify-center gap-2 ${
+                    stepSolved
+                      ? stepIndex === TOTAL_EXERCISES - 1
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-[0_3px_0_0_rgba(4,120,87,0.9)] active:translate-y-[2px] active:shadow-none cursor-pointer'
+                        : 'bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white text-white dark:text-stone-900 shadow-[0_3px_0_0_rgba(12,10,9,0.45)] active:translate-y-[2px] active:shadow-none cursor-pointer'
+                      : 'bg-stone-100 dark:bg-stone-800 text-stone-400 dark:text-stone-500 cursor-not-allowed'
+                  }`}
+                >
+                  {isCompleting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Saving +{XP_PER_LESSON} XP…</span>
+                    </>
+                  ) : !stepSolved ? (
+                    <span>Tap to answer</span>
+                  ) : stepIndex === TOTAL_EXERCISES - 1 ? (
+                    <>
+                      <span>Claim +{XP_PER_LESSON} XP</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </>
+                  ) : (
+                    <>
+                      <span>Continue</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* ============================================================
+              CELEBRATORY LESSON COMPLETE CARD
+             ============================================================ */}
+          {phase === 'complete' && (
+            <div className="text-center space-y-7 py-4 animate-subtle-fade">
+              <div className="w-16 h-16 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-600 dark:text-emerald-400 mx-auto">
+                <Sparkles className="w-7 h-7" />
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-semibold tracking-wide text-emerald-700 dark:text-emerald-400">
+                  Level {levelNumber} Complete · +{XP_PER_LESSON} XP
+                </p>
+                <h2 className="text-2xl sm:text-[30px] font-display font-bold tracking-tight text-stone-900 dark:text-stone-50">
+                  {learnCard.framework.name} practiced.
+                </h2>
+                <p className="text-base text-stone-600 dark:text-stone-400 max-w-sm mx-auto leading-relaxed">
+                  You cleared all {TOTAL_EXERCISES} exercises ({firstTryCount}/{TOTAL_EXERCISES} on the first tap).
+                </p>
+              </div>
+
+              <div className="space-y-3 pt-2">
+                {onPracticeWithAI && (
+                  <button
+                    type="button"
+                    onClick={handleOpenAIPractice}
+                    className="w-full py-3.5 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-semibold text-base shadow-[0_3px_0_0_rgba(4,120,87,0.9)] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <MessageSquare className="w-4 h-4 shrink-0" />
+                    <span>Practice more on this lesson with our AI</span>
+                  </button>
                 )}
 
-                {/* POST-COMPLETION MANDATED OPTIONS: NEXT LESSON OR PRACTICE MORE */}
-                <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-4">
-                  <button
-                    type="button"
-                    onClick={handleStartInfinitePractice}
-                    className="w-full sm:w-auto px-6 py-3 rounded-xl bg-white hover:bg-zinc-50 text-zinc-900 border border-zinc-300 font-display font-bold text-xs uppercase tracking-wider transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Sparkles className="w-4 h-4 text-amber-500" />
-                    <span>Practice More Questions</span>
-                  </button>
-
-                  <button
-                    id="advance-next-btn"
-                    type="button"
-                    disabled={isNavigatingNext}
-                    onClick={handleAdvanceToNextLesson}
-                    className="w-full sm:w-auto px-7 py-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white font-display font-bold text-xs uppercase tracking-wider active:scale-95 transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                  >
-                    {isNavigatingNext ? (
-                      <div className="flex items-center gap-2">
-                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                        <span>Unlocking Next Lesson...</span>
-                      </div>
-                    ) : (
-                      <>
-                        <span>Next Lesson</span>
-                        <ArrowRight className="w-4 h-4" />
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    id="talk-to-ai-btn"
-                    type="button"
-                    onClick={() => {
-                      sound.playClick();
-                      openAiWithPrompt(
-                        `We just finished Level ${levelNumber} on ${level?.frameworkName || 'this framework'}. Can we practice one more spontaneous scenario?`
-                      );
-                    }}
-                    className="w-full sm:w-auto px-5 py-3 rounded-xl bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-display font-bold text-xs uppercase tracking-wider transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <MessageSquare className="w-4 h-4" />
-                    <span>Talk to AI</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* ===================================================================== */}
-          {/* BOTTOM NARRATION & STAGE CONTROLS BAR */}
-          {/* ===================================================================== */}
-          {scene !== 'COMPLETE' && (
-            <div className="w-full max-w-2xl mx-auto p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200 flex flex-col sm:flex-row items-center justify-between gap-3 mt-6">
-              <div className="flex-1 min-w-0 space-y-1 text-left w-full overflow-hidden">
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-mono font-bold tracking-wider text-zinc-500 uppercase">
-                    Lesson Guidance
-                  </span>
-                  {isVoiceActive && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
-                  )}
-                </div>
-                <LessonGuidanceMarquee text={currentSpokenLine} />
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                {/* Voice audio toggle */}
                 <button
                   type="button"
                   onClick={() => {
-                    if (isVoiceActive) stopVoice();
-                    else readSectionAloud(currentSpokenLine);
+                    sound.playClick();
+                    if (levelNumber < 75) {
+                      onAdvanceToNextLevel(levelNumber + 1);
+                    } else {
+                      onBackToMap();
+                    }
                   }}
-                  className={`p-2 rounded-xl border transition-colors cursor-pointer ${
-                    isVoiceActive
-                      ? 'bg-zinc-900 border-zinc-900 text-white'
-                      : 'bg-white border-zinc-200 text-zinc-600 hover:text-zinc-900'
-                  }`}
-                  title={isVoiceActive ? 'Mute audio' : 'Read lesson aloud'}
+                  className="w-full py-3.5 px-6 rounded-2xl bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-display font-semibold text-base hover:bg-stone-800 dark:hover:bg-white shadow-[0_3px_0_0_rgba(12,10,9,0.4)] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer flex items-center justify-center gap-2"
                 >
-                  {isVoiceActive ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  <span>
+                    {levelNumber < 75
+                      ? `Continue to Level ${levelNumber + 1}`
+                      : 'Back to Journey Map'}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
                 </button>
-
-                {scene === 'FRAMEWORK' && (
-                  <button
-                    type="button"
-                    onClick={handleProceedToExamples}
-                    className="px-4 py-2 rounded-xl bg-zinc-900 text-white font-display font-bold text-xs uppercase tracking-wider hover:bg-zinc-800 transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <span>Examples</span>
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                )}
-
-                {scene === 'EXAMPLES' && (
-                  <button
-                    type="button"
-                    onClick={handleProceedToMistakes}
-                    className="px-4 py-2 rounded-xl bg-zinc-900 text-white font-display font-bold text-xs uppercase tracking-wider hover:bg-zinc-800 transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <span>Mistakes</span>
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                )}
-
-                {scene === 'MISTAKES' && (
-                  <button
-                    type="button"
-                    onClick={handleProceedToChallenge}
-                    className="px-4 py-2 rounded-xl bg-zinc-900 text-white font-display font-bold text-xs uppercase tracking-wider hover:bg-zinc-800 transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <span>Practice</span>
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                )}
               </div>
             </div>
           )}
         </div>
-      </div>
+      </main>
 
-      {/* Normal AI Contextual Drawer */}
-      <NormalAIContextDrawer
-        isOpen={isAiDrawerOpen}
-        onClose={() => {
-          setIsAiDrawerOpen(false);
-          setAiDrawerPrompt(undefined);
-        }}
-        context={{
-          worldNumber: stage.stageNumber,
-          worldTitle: stage.title,
-          levelNumber,
-          levelTitle: level?.title,
-          frameworkName: level?.frameworkName || level?.title,
-          frameworkFormula: level?.frameworkFormula,
-          exercisePrompt: currentExercise?.prompt || level?.exercise?.prompt || level?.exercise?.scenario,
-          userSubmittedAnswer: typedResponse || undefined,
-          evaluationFeedback: evaluationFeedback?.summary
-        }}
-        initialPrompt={aiDrawerPrompt}
-      />
-
-      {/* Post-Completion Modal when all 3 Mandatory Exercises are completed */}
-      {showCompletionModal && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/70 backdrop-blur-xs flex items-center justify-center p-4 animate-subtle-fade">
-          <div className="bg-white border border-zinc-200 rounded-3xl p-6 sm:p-8 max-w-lg w-full text-center space-y-5 shadow-2xl">
-            <div className="w-16 h-16 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center mx-auto text-emerald-600 shadow-xs">
-              <Check className="w-8 h-8 stroke-[2.5]" />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-mono font-bold uppercase tracking-wider">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>3 of 3 Mandatory Exercises Completed</span>
-              </div>
-              <h2 className="text-2xl sm:text-3xl font-display font-bold text-zinc-900 pt-1">
-                Level {levelNumber < 10 ? '0' + levelNumber : levelNumber} Mastered!
-              </h2>
-              <p className="text-xs text-zinc-600 max-w-sm mx-auto leading-relaxed">
-                {level?.keyPrinciple?.closingReflection || level?.keyPrinciple?.rule || `You have mastered ${level?.frameworkName || 'this framework'} across all 3 AI scenario challenges.`}
-              </p>
-            </div>
-
-            {/* Metrics breakdown */}
-            <div className="p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200 flex items-center justify-around">
-              <div className="text-center">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block">Exercises</span>
-                <span className="text-base font-display font-bold text-zinc-900">3 / 3</span>
-              </div>
-              <div className="w-px h-8 bg-zinc-200" />
-              <div className="text-center">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block">Average Score</span>
-                <span className="text-base font-display font-bold text-emerald-600">
-                  {completedExerciseScores.length > 0
-                    ? Math.round(completedExerciseScores.reduce((a, b) => a + b, 0) / completedExerciseScores.length)
-                    : 92}%
-                </span>
-              </div>
-              <div className="w-px h-8 bg-zinc-200" />
-              <div className="text-center">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 block">Next Unlock</span>
-                <span className="text-base font-display font-bold text-zinc-900">
-                  {levelNumber < 75 ? `Level ${levelNumber + 1}` : 'World Complete'}
-                </span>
-              </div>
-            </div>
-
-            {/* The Two Explicit Mandated User Options */}
-            <div className="space-y-2.5 pt-2">
-              {/* Option A: Next Lesson */}
-              <button
-                type="button"
-                disabled={isNavigatingNext}
-                onClick={handleAdvanceToNextLesson}
-                className="w-full py-3.5 px-5 rounded-2xl bg-zinc-900 hover:bg-zinc-800 text-white font-display font-bold text-xs uppercase tracking-wider active:scale-98 transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-              >
-                {isNavigatingNext ? (
-                  <div className="flex items-center gap-2">
-                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span>Unlocking Next Lesson...</span>
-                  </div>
-                ) : (
-                  <>
-                    <span>Next Lesson {levelNumber < 75 ? `(Level ${levelNumber + 1})` : ''}</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-
-              {/* Option B: Practice More Questions */}
-              <button
-                type="button"
-                onClick={handleStartInfinitePractice}
-                className="w-full py-3 px-5 rounded-2xl bg-white hover:bg-zinc-50 text-zinc-900 border border-zinc-300 font-display font-bold text-xs uppercase tracking-wider active:scale-98 transition-all flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Sparkles className="w-4 h-4 text-amber-500" />
-                <span>Practice More Questions (Infinite AI Drills)</span>
-              </button>
-            </div>
-          </div>
+      {/* Subtle inline link inside the lesson for extra AI roleplay practice */}
+      {phase !== 'complete' && onPracticeWithAI && (
+        <div className="max-w-xl w-full mx-auto mt-5 text-center">
+          <button
+            type="button"
+            onClick={handleOpenAIPractice}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 transition-colors cursor-pointer py-1 px-2 rounded-lg"
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span className="underline underline-offset-4 decoration-stone-300 dark:decoration-stone-600">
+              Practice more on this lesson with our AI
+            </span>
+          </button>
         </div>
       )}
     </div>

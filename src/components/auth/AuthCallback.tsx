@@ -302,17 +302,17 @@ export const AuthCallback: React.FC<AuthCallbackProps> = ({
   }, [onSuccess, onError, syncSessionToken]);
 
   return (
-    <div className="min-h-screen bg-stone-100 flex flex-col justify-center items-center py-12 px-4 sm:px-6 lg:px-8">
-      <div className="w-full max-w-md bg-white rounded-2xl p-8 border border-stone-200 shadow-sm text-center">
-        <div className="flex h-12 w-12 mx-auto items-center justify-center rounded-xl bg-stone-900 text-stone-50 shadow-sm mb-5">
-          <span className="text-base font-bold">CM</span>
+    <div className="min-h-screen bg-slate-100 dark:bg-zinc-950 flex flex-col justify-center items-center py-12 px-4 sm:px-6 lg:px-8 text-slate-900 dark:text-zinc-100">
+      <div className="w-full max-w-md bg-white dark:bg-zinc-900/90 rounded-3xl p-8 border border-slate-200/90 dark:border-zinc-800 shadow-xl text-center">
+        <div className="flex h-12 w-12 mx-auto items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-xs mb-5">
+          <span className="text-base font-bold">IN</span>
         </div>
 
         {status === 'processing' && (
           <div className="space-y-3">
-            <div className="w-6 h-6 border-2 border-stone-900 border-t-transparent rounded-full animate-spin mx-auto" />
-            <h2 className="text-lg font-bold text-stone-900">Completing sign-in...</h2>
-            <p className="text-xs text-stone-500">
+            <div className="w-6 h-6 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto" />
+            <h2 className="text-lg font-display font-bold text-slate-900 dark:text-zinc-50">Completing sign-in...</h2>
+            <p className="text-xs text-slate-500 dark:text-zinc-400">
               Verifying your Google credentials and restoring your learning profile.
             </p>
           </div>
@@ -320,14 +320,14 @@ export const AuthCallback: React.FC<AuthCallbackProps> = ({
 
         {status === 'success' && (
           <div className="space-y-3">
-            <CheckCircle2 className="h-8 w-8 text-emerald-600 mx-auto" />
-            <h2 className="text-lg font-bold text-stone-900">Signed In Successfully</h2>
-            <p className="text-xs text-stone-500">Redirecting to your workspace...</p>
+            <CheckCircle2 className="h-8 w-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
+            <h2 className="text-lg font-display font-bold text-slate-900 dark:text-zinc-50">Signed In Successfully</h2>
+            <p className="text-xs text-slate-500 dark:text-zinc-400">Redirecting to your workspace...</p>
             {typeof window !== 'undefined' && window.opener && window.opener !== window && (
               <button
                 type="button"
                 onClick={() => window.close()}
-                className="mt-2 text-xs font-semibold text-stone-700 bg-stone-100 hover:bg-stone-200 py-1.5 px-3 rounded-lg transition-colors cursor-pointer"
+                className="mt-2 text-xs font-semibold text-slate-700 dark:text-zinc-300 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 py-1.5 px-3 rounded-xl transition-colors cursor-pointer"
               >
                 Close Window
               </button>
@@ -337,12 +337,12 @@ export const AuthCallback: React.FC<AuthCallbackProps> = ({
 
         {status === 'error' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-center w-10 h-10 rounded-full bg-red-50 text-red-600 mx-auto">
+            <div className="flex items-center justify-center w-10 h-10 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 mx-auto">
               <AlertCircle className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-stone-900">Unable to Sign In</h2>
-              <p className="text-xs text-stone-600 mt-1.5 leading-relaxed">{errorMessage}</p>
+              <h2 className="text-base font-display font-bold text-slate-900 dark:text-zinc-50">Unable to Sign In</h2>
+              <p className="text-xs text-slate-600 dark:text-zinc-400 mt-1.5 leading-relaxed">{errorMessage}</p>
             </div>
             <button
               type="button"
@@ -350,7 +350,7 @@ export const AuthCallback: React.FC<AuthCallbackProps> = ({
                 clearError();
                 onBackToLogin();
               }}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 py-2.5 px-4 text-xs font-bold text-white shadow-xs hover:bg-stone-800 transition-colors mt-2"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 py-2.5 px-4 text-xs font-bold text-white shadow-xs transition-colors mt-2 cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Return to Sign In</span>

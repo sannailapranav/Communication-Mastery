@@ -15,8 +15,8 @@ export interface DevelopmentModule {
 export const DEVELOPMENT_MODULES: DevelopmentModule[] = [
   {
     id: 'communication-mastery',
-    title: 'Communication Mastery',
-    subtitle: 'Framework-first thinking, structured answers & clear expression',
+    title: 'Infirien',
+    subtitle: 'Pause. See Clearly. Respond. — Structured thinking & clear expression',
     domain: 'Structured Communication & Frameworks',
     status: 'ACTIVE',
     description: 'A 75-level journey across 12 worlds. Master structured answering, PREP, STAR, What-So What-Now What, persuasion, conflict de-escalation, and high-stakes clarity.',

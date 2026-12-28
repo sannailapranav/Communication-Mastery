@@ -67,7 +67,7 @@ export const LessonGuidanceMarquee: React.FC<LessonGuidanceMarqueeProps> = ({
   if (prefersReducedMotion) {
     return (
       <div className={`w-full overflow-hidden text-left ${className}`}>
-        <p className="text-xs sm:text-[13px] text-zinc-700 font-medium leading-relaxed italic">
+        <p className="text-xs sm:text-[13px] text-slate-700 dark:text-zinc-300 font-medium leading-relaxed italic">
           "{cleanText}"
         </p>
       </div>
@@ -80,8 +80,8 @@ export const LessonGuidanceMarquee: React.FC<LessonGuidanceMarqueeProps> = ({
       aria-label={`Lesson Guidance: ${cleanText}`}
     >
       {/* Subtle edge gradient fade masks */}
-      <div className="pointer-events-none absolute inset-y-0 left-0 w-6 sm:w-8 bg-gradient-to-r from-zinc-50 to-transparent z-10" />
-      <div className="pointer-events-none absolute inset-y-0 right-0 w-6 sm:w-8 bg-gradient-to-l from-zinc-50 to-transparent z-10" />
+      <div className="pointer-events-none absolute inset-y-0 left-0 w-6 sm:w-8 bg-gradient-to-r from-white dark:from-zinc-900 to-transparent z-10" />
+      <div className="pointer-events-none absolute inset-y-0 right-0 w-6 sm:w-8 bg-gradient-to-l from-white dark:from-zinc-900 to-transparent z-10" />
 
       {/* Marquee conveyor track */}
       <div
@@ -92,10 +92,10 @@ export const LessonGuidanceMarquee: React.FC<LessonGuidanceMarqueeProps> = ({
         <div className="flex items-center shrink-0">
           {items.map((it, idx) => (
             <span key={`s1-${idx}`} className="inline-flex items-center shrink-0">
-              <span className="font-medium text-zinc-800 text-xs sm:text-[13px] tracking-tight">
+              <span className="font-semibold text-slate-800 dark:text-zinc-200 text-xs sm:text-[13px] tracking-tight">
                 {it}
               </span>
-              <span className="text-zinc-400 mx-3 sm:mx-4 text-xs font-mono select-none">→</span>
+              <span className="text-indigo-500 dark:text-indigo-400 font-bold mx-3 sm:mx-4 text-xs select-none">→</span>
             </span>
           ))}
         </div>
@@ -104,10 +104,10 @@ export const LessonGuidanceMarquee: React.FC<LessonGuidanceMarqueeProps> = ({
         <div className="flex items-center shrink-0" aria-hidden="true">
           {items.map((it, idx) => (
             <span key={`s2-${idx}`} className="inline-flex items-center shrink-0">
-              <span className="font-medium text-zinc-800 text-xs sm:text-[13px] tracking-tight">
+              <span className="font-semibold text-slate-800 dark:text-zinc-200 text-xs sm:text-[13px] tracking-tight">
                 {it}
               </span>
-              <span className="text-zinc-400 mx-3 sm:mx-4 text-xs font-mono select-none">→</span>
+              <span className="text-indigo-500 dark:text-indigo-400 font-bold mx-3 sm:mx-4 text-xs select-none">→</span>
             </span>
           ))}
         </div>

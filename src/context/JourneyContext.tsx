@@ -60,6 +60,8 @@ interface JourneyContextType {
       learningObjective?: string;
     }
   ) => Promise<DynamicAIExercise>;
+  resetProgress: () => Promise<void>;
+  unlockAllLevels: () => Promise<void>;
 }
 
 const JourneyContext = createContext<JourneyContextType | undefined>(undefined);
@@ -360,6 +362,9 @@ export function JourneyProvider({ children }: { children: ReactNode }) {
 
       // If guest user, persist in local storage immediately
       if (user?.isGuest) {
+        if (typeof payload.score !== 'number' || payload.score < 70) {
+          return { nextLevelNumber: null };
+        }
         recordLocalGuestCompletion(levelNumber, payload);
         const nextState = buildGuestJourneyState();
         setJourneyState(nextState);
@@ -396,6 +401,81 @@ export function JourneyProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  const resetProgress = useCallback(async () => {
+    if (user?.isGuest) {
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('cm_guest_journey_progress');
+        localStorage.removeItem('cm_journey_progress_cache');
+      }
+      const freshState = buildGuestJourneyState();
+      setJourneyState(freshState);
+      saveLocalProgressSnapshot(freshState);
+      await refreshProgress();
+      return;
+    }
+
+    try {
+      const res = await api.resetJourneyProgress();
+      if (res.journeyState) {
+        setJourneyState(res.journeyState);
+        saveLocalProgressSnapshot(res.journeyState);
+      }
+      await refreshProgress();
+    } catch (err) {
+      console.error('Failed to reset journey progress on server:', err);
+      throw err;
+    }
+  }, [user, refreshProgress]);
+
+  const unlockAllLevels = useCallback(async () => {
+    const levels: Record<number, UserJourneyLevelRecord> = {};
+    for (let i = 1; i <= 75; i++) {
+      levels[i] = {
+        levelNumber: i,
+        status: 'AVAILABLE',
+        score: 90,
+        currentStep: 7
+      };
+    }
+    const stages = JOURNEY_STAGES.map(s => {
+      const [start, end] = s.levelRange;
+      const total = end - start + 1;
+      return {
+        id: s.id,
+        stageNumber: s.stageNumber,
+        title: s.title,
+        subtitle: s.subtitle,
+        levelRange: s.levelRange,
+        isUnlocked: true,
+        isCompleted: true,
+        completedLevels: total,
+        totalLevels: total,
+        progressPercent: 100
+      };
+    });
+    const unlockedState: JourneyStateSummary = {
+      currentLevel: 75,
+      completedCount: 75,
+      totalCompletedLevels: 75,
+      totalLevels: 75,
+      levels,
+      stages
+    };
+    setJourneyState(unlockedState);
+    saveLocalProgressSnapshot(unlockedState);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(
+        'cm_guest_journey_progress',
+        JSON.stringify({
+          completedLevels: Array.from({ length: 75 }, (_, i) => i + 1),
+          currentLevel: 75,
+          levels
+        })
+      );
+    }
+    await refreshProgress();
+  }, [refreshProgress]);
+
   return (
     <JourneyContext.Provider
       value={{
@@ -412,7 +492,9 @@ export function JourneyProvider({ children }: { children: ReactNode }) {
         startLevel,
         evaluateReflections,
         completeLevel,
-        generateAIExercise
+        generateAIExercise,
+        resetProgress,
+        unlockAllLevels
       }}
     >
       {children}

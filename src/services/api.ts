@@ -13,10 +13,11 @@ import {
   JourneyEvaluationResult,
   NormalAiConversation,
   NormalAiMessage,
-  ReasoningStep,
+  ChatAttachment,
   QuestionTranslationResponse,
   DynamicAIExercise
 } from '../types';
+import { isAuthorizedAdmin } from '../config/admin';
 
 const TOKEN_KEY = 'comm_mastery_token';
 const CACHED_USER_KEY = 'comm_mastery_user';
@@ -63,12 +64,16 @@ export function clearLocalGuestProgress(): void {
 
 export function recordLocalGuestCompletion(levelNumber: number, data?: any): void {
   try {
+    const score = typeof data === 'number' ? data : data?.score;
+    // Strictly enforce passing score (70%) before marking completed or unlocking next level
+    if (typeof score !== 'number' || score < 70) {
+      return;
+    }
     const current = getLocalGuestProgress() || { completedLevels: [], levels: {}, currentLevel: 1 };
     if (!current.completedLevels.includes(levelNumber)) {
       current.completedLevels.push(levelNumber);
       current.completedLevels.sort((a, b) => a - b);
     }
-    const score = typeof data === 'number' ? data : (data?.score || 85);
     const now = new Date().toISOString();
     current.levels[levelNumber] = {
       levelNumber,
@@ -115,8 +120,69 @@ export function saveLocalProgressSnapshot(state: JourneyStateSummary | null): vo
   } catch {}
 }
 
+export function clearAuthStorage(): void {
+  try {
+    // Clear all Supabase and app internal session keys from localStorage & sessionStorage
+    if (typeof localStorage !== 'undefined') {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (
+          key &&
+          (key.startsWith('sb-') ||
+           key.startsWith('cm_') ||
+           key.includes('supabase') ||
+           key === 'auth_token' ||
+           key === 'supabase_oauth_completed' ||
+           key === 'admin_force_bypass')
+        ) {
+          keysToRemove.push(key);
+        }
+      }
+      keysToRemove.forEach(k => localStorage.removeItem(k));
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.clear();
+    }
+  } catch (err) {
+    console.warn('Error clearing auth storage keys:', err);
+  }
+}
+
 export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  const directKeys = [TOKEN_KEY, 'auth_token'];
+  for (const k of directKeys) {
+    try {
+      const val = localStorage.getItem(k) || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(k) : null);
+      if (val) return val;
+    } catch {}
+  }
+
+  // Scan localStorage and sessionStorage for Supabase auth tokens
+  try {
+    const storages = [
+      typeof localStorage !== 'undefined' ? localStorage : null,
+      typeof sessionStorage !== 'undefined' ? sessionStorage : null
+    ].filter(Boolean) as Storage[];
+
+    for (const storage of storages) {
+      for (let i = 0; i < storage.length; i++) {
+        const k = storage.key(i);
+        if (k && k.startsWith('sb-') && k.endsWith('-auth-token')) {
+          const raw = storage.getItem(k);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed.access_token) {
+              // Cache for fast direct access
+              try { localStorage.setItem(TOKEN_KEY, parsed.access_token); } catch {}
+              return parsed.access_token;
+            }
+          }
+        }
+      }
+    }
+  } catch {}
+  return null;
 }
 
 export function setStoredToken(token: string | null): void {
@@ -155,12 +221,18 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     headers['Content-Type'] = 'application/json';
   }
 
-  if (token) {
+  if (token && !headers['Authorization']) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
+  // Ensure admin email is communicated if active user is an authorized administrator
+  const currentUser = getStoredUser();
+  if (currentUser?.email && isAuthorizedAdmin(currentUser.email)) {
+    headers['X-Admin-Email'] = currentUser.email.trim().toLowerCase();
+  }
+
   const isIdempotent = !options.method || options.method === 'GET';
-  const maxAttempts = isIdempotent ? 3 : 1;
+  const maxAttempts = isIdempotent ? 3 : 2;
   let lastFetchError: any = null;
   let res: Response | null = null;
 
@@ -172,7 +244,7 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
       });
       break;
     } catch (err: any) {
-      if (err.name === 'AbortError') {
+      if (err?.name === 'AbortError' || (options.signal as any)?.aborted) {
         throw err;
       }
       lastFetchError = err;
@@ -190,9 +262,11 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401) {
-      setStoredToken(null);
-      setStoredUser(null);
-      window.dispatchEvent(new CustomEvent('auth:session-expired'));
+      if (token) {
+        setStoredToken(null);
+        setStoredUser(null);
+        window.dispatchEvent(new CustomEvent('auth:session-expired'));
+      }
     }
     const error: any = new Error(data.error || data.message || `Request failed with status ${res.status}`);
     error.status = res.status;
@@ -217,6 +291,10 @@ export const api = {
     setStoredToken(res.token);
     setStoredUser(res.user);
     return res;
+  },
+
+  async signup(email: string, password: string, displayName: string): Promise<{ token: string; user: UserProfile }> {
+    return this.register(email, password, displayName);
   },
 
   async login(email: string, password: string): Promise<{ token: string; user: UserProfile }> {
@@ -288,6 +366,10 @@ export const api = {
   },
 
   async getMe(): Promise<UserProfile> {
+    const token = getStoredToken();
+    if (!token) {
+      throw new Error('No authentication token available');
+    }
     const user = await request<UserProfile>('/api/auth/me');
     setStoredUser(user);
     return user;
@@ -302,10 +384,37 @@ export const api = {
     return user;
   },
 
-  async forgotPassword(email: string): Promise<{ message: string }> {
-    return request<{ message: string }>('/api/auth/forgot-password', {
+  async forgotPassword(email: string): Promise<{ success: boolean; message: string; resetToken?: string; email?: string }> {
+    return request<{ success: boolean; message: string; resetToken?: string; email?: string }>('/api/auth/forgot-password', {
       method: 'POST',
       body: JSON.stringify({ email })
+    });
+  },
+
+  async resetPassword(email: string, resetToken: string, newPassword: string): Promise<{ success: boolean; message: string }> {
+    return request<{ success: boolean; message: string }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ email, resetToken, newPassword })
+    });
+  },
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<{ success: boolean; message: string }> {
+    return request<{ success: boolean; message: string }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword })
+    });
+  },
+
+  async deleteAccount(password?: string): Promise<{ success: boolean; message: string }> {
+    return request<{ success: boolean; message: string }>('/api/auth/delete-account', {
+      method: 'POST',
+      body: JSON.stringify({ password })
+    });
+  },
+
+  async resetJourneyProgress(): Promise<{ success: boolean; message: string; journeyState?: JourneyStateSummary }> {
+    return request<{ success: boolean; message: string; journeyState?: JourneyStateSummary }>('/api/journey/state/reset', {
+      method: 'POST'
     });
   },
 
@@ -462,9 +571,17 @@ export const api = {
     return request<NormalAiConversation[]>('/api/conversations');
   },
 
-  async createConversation(): Promise<NormalAiConversation> {
+  async createConversation(title?: string): Promise<NormalAiConversation> {
     return request<NormalAiConversation>('/api/conversations', {
-      method: 'POST'
+      method: 'POST',
+      body: title ? JSON.stringify({ title: title.trim() }) : undefined
+    });
+  },
+
+  async renameConversation(id: string, title: string): Promise<NormalAiConversation> {
+    return request<NormalAiConversation>(`/api/conversations/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title: title.trim() })
     });
   },
 
@@ -486,6 +603,7 @@ export const api = {
       frameworkFormula?: string;
       exercisePrompt?: string;
       scenario?: string;
+      strictness?: 'BEGINNER' | 'INTERMEDIATE' | 'ADVANCED';
     }
   ): Promise<{
     score: number;
@@ -546,7 +664,8 @@ export const api = {
       userSubmittedAnswer?: string;
       evaluationFeedback?: string;
     },
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    attachments?: ChatAttachment[]
   ): Promise<{
     userMessage: NormalAiMessage;
     assistantMessage: NormalAiMessage;
@@ -560,7 +679,7 @@ export const api = {
       switchedLanguage?: string;
     }>(`/api/conversations/${conversationId}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ message, context }),
+      body: JSON.stringify({ message, context, attachments }),
       signal
     });
   },
@@ -581,6 +700,7 @@ export const api = {
     conversationId: string,
     payload: {
       message: string;
+      attachments?: ChatAttachment[];
       context?: {
         worldNumber?: number;
         worldTitle?: string;
@@ -596,7 +716,6 @@ export const api = {
     },
     callbacks: {
       onStart?: (data: { userMessage: NormalAiMessage; removedMessageIds?: string[] }) => void;
-      onStep?: (step: ReasoningStep) => void;
       onDelta?: (text: string) => void;
       onDone?: (data: { assistantMessage: NormalAiMessage; conversation: NormalAiConversation; switchedLanguage?: string }) => void;
       onError?: (err: any) => void;
@@ -610,7 +729,10 @@ export const api = {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        ...payload,
+        clientTimestamp: Date.now()
+      }),
       signal
     });
 
@@ -645,8 +767,6 @@ export const api = {
               const parsed = JSON.parse(dataStr);
               if (parsed.type === 'start' && callbacks.onStart) {
                 callbacks.onStart(parsed);
-              } else if (parsed.type === 'step' && callbacks.onStep) {
-                callbacks.onStep(parsed.step);
               } else if (parsed.type === 'delta' && callbacks.onDelta) {
                 callbacks.onDelta(parsed.text);
               } else if (parsed.type === 'done' && callbacks.onDone) {
@@ -669,9 +789,8 @@ export const api = {
       }
       if (callbacks.onError) {
         callbacks.onError(err);
-      } else {
-        throw err;
       }
+      throw err;
     }
   },
 
@@ -686,7 +805,96 @@ export const api = {
     });
   },
 
+  async getTransformationCount(visitorId?: string): Promise<{
+    count: number;
+    hasCommitted: boolean;
+  }> {
+    const query = visitorId ? `?visitorId=${encodeURIComponent(visitorId)}` : '';
+    return request<{ count: number; hasCommitted: boolean }>(
+      `/api/transformation/count${query}`,
+      { method: 'GET' }
+    );
+  },
+
+  async commitTransformation(visitorId?: string): Promise<{
+    count: number;
+    hasCommitted: boolean;
+    newlyCommitted: boolean;
+  }> {
+    return request<{
+      count: number;
+      hasCommitted: boolean;
+      newlyCommitted: boolean;
+    }>('/api/transformation/commit', {
+      method: 'POST',
+      body: JSON.stringify(visitorId ? { visitorId } : {})
+    });
+  },
+
+  async scheduleTransformationReminder(payload: {
+    reminderId: string;
+    email: string;
+    domainNumber: number;
+    taskText: string;
+    startDate?: string;
+    destinationDate: string;
+    destinationTime?: string;
+    destinationAt?: string;
+    visitorId?: string;
+  }): Promise<{
+    scheduled: boolean;
+    reminderId: string;
+    destinationDate: string;
+    destinationAt?: string;
+  }> {
+    return request<{
+      scheduled: boolean;
+      reminderId: string;
+      destinationDate: string;
+      destinationAt?: string;
+    }>('/api/transformation/reminders', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async cancelTransformationReminder(
+    reminderId: string,
+    visitorId?: string
+  ): Promise<{ deleted: boolean; reminderId: string }> {
+    const query = visitorId ? `?visitorId=${encodeURIComponent(visitorId)}` : '';
+    return request<{ deleted: boolean; reminderId: string }>(
+      `/api/transformation/reminders/${encodeURIComponent(reminderId)}${query}`,
+      {
+        method: 'DELETE'
+      }
+    );
+  },
+
+  async getAdminUsers(): Promise<{ success: boolean; users: any[] }> {
+    return request<{ success: boolean; users: any[] }>('/api/admin/users', {
+      method: 'GET'
+    });
+  },
+
+  async updateAdminUserRole(id: string, role: 'admin' | 'learner', email?: string): Promise<{ success: boolean; message: string; user?: any }> {
+    const query = email ? `?email=${encodeURIComponent(email)}` : '';
+    return request<{ success: boolean; message: string; user?: any }>(`/api/admin/users/${encodeURIComponent(id)}/role${query}`, {
+      method: 'PUT',
+      body: JSON.stringify({ role, email })
+    });
+  },
+
+  async deleteAdminUser(id: string, email?: string): Promise<{ success: boolean; message: string; id: string }> {
+    const query = email ? `?email=${encodeURIComponent(email)}` : '';
+    return request<{ success: boolean; message: string; id: string }>(`/api/admin/users/${encodeURIComponent(id)}${query}`, {
+      method: 'DELETE',
+      body: email ? JSON.stringify({ email }) : undefined
+    });
+  },
+
   logout(): void {
+    clearAuthStorage();
     setStoredToken(null);
     setStoredUser(null);
   }

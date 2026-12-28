@@ -1,40 +1,51 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useJourney } from '../../context/JourneyContext';
+import { useUserSettings } from '../../context/UserSettingsContext';
 import {
   X,
   Shield,
-  Volume2,
-  Music,
-  LogOut,
-  CheckCircle2,
-  Lock,
   Compass,
   Award,
   BookOpen,
-  Sparkles
+  Sparkles,
+  Sliders,
+  CheckCircle2,
+  Lock,
+  ChevronRight,
+  LogOut
 } from 'lucide-react';
 import { sound } from '../../services/soundEngine';
 import { JOURNEY_STAGES, getStageForLevel } from '../../data/journeyCurriculum';
+import { SettingsView } from '../settings/SettingsView';
+import { AVATAR_BADGES } from '../../types/settings';
+import { clearAuthStorage } from '../../services/api';
+import { signOutSupabase } from '../../services/supabase';
 
 interface GameProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSelectLevel: (lvl: number) => void;
+  initialTab?: 'settings' | 'journey' | 'discoveries';
 }
 
 export const GameProfileModal: React.FC<GameProfileModalProps> = ({
   isOpen,
   onClose,
-  onSelectLevel
+  onSelectLevel,
+  initialTab = 'settings'
 }) => {
   const { user, logout } = useAuth();
   const { journeyState } = useJourney();
+  const { settings } = useUserSettings();
 
-  const [activeTab, setActiveTab] = useState<'journey' | 'discoveries' | 'settings'>('journey');
-  const [musicOn, setMusicOn] = useState(sound.getMusicEnabled());
-  const [sfxOn, setSfxOn] = useState(sound.getSfxEnabled());
-  const [volume, setVolume] = useState(sound.getVolume());
+  const handleSignOut = async () => {
+    sound.playClick();
+    onClose();
+    await logout('/login');
+  };
+
+  const [activeTab, setActiveTab] = useState<'settings' | 'journey' | 'discoveries'>(initialTab);
 
   if (!isOpen) return null;
 
@@ -43,6 +54,8 @@ export const GameProfileModal: React.FC<GameProfileModalProps> = ({
 
   const completedCount = journeyState?.completedCount ?? journeyState?.totalCompletedLevels ?? 0;
   const totalLevels = 75;
+
+  const activeAvatar = AVATAR_BADGES.find(b => b.id === settings.avatarBadge) || AVATAR_BADGES[0];
 
   const discoveries = [
     {
@@ -88,154 +101,246 @@ export const GameProfileModal: React.FC<GameProfileModalProps> = ({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 bg-zinc-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="relative w-full max-w-2xl bg-white border border-zinc-200 rounded-3xl shadow-xl overflow-hidden flex flex-col max-h-[90vh] animate-subtle-fade">
-        {/* Header */}
-        <div className="flex items-center justify-between p-5 border-b border-zinc-200 bg-zinc-50/70">
+    <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-subtle-fade">
+      <div className="relative w-full max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl overflow-hidden flex flex-col h-[740px] max-h-[92vh] transition-colors duration-200">
+        {/* Top Header */}
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-zinc-900 text-white font-mono font-bold text-sm flex items-center justify-center shadow-xs">
-              {user?.displayName ? user.displayName.slice(0, 2).toUpperCase() : 'CM'}
+            <div className={`w-10 h-10 rounded-xl ${activeAvatar.bg} ${activeAvatar.text} font-mono font-bold text-sm flex items-center justify-center shadow-xs border border-slate-200/60 dark:border-slate-700`}>
+              {user?.displayName ? user.displayName.slice(0, 2).toUpperCase() : 'IN'}
             </div>
             <div>
-              <h2 className="text-base font-display font-bold text-zinc-900">
-                {user?.displayName || 'Learner'}
-              </h2>
-              <p className="text-xs text-zinc-500 font-mono">
-                {completedCount} / {totalLevels} Levels Mastered · World {currentStage.stageNumber}
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  {user?.displayName || 'Learner'}
+                </h2>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 font-bold border border-emerald-200 dark:border-emerald-800">
+                  Level {currentLevelNum}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">Account:</span>
+                <span
+                  id="profile-modal-active-email"
+                  className="text-xs font-mono font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800 truncate max-w-[170px] sm:max-w-xs"
+                  title={user?.email || 'No email attached'}
+                >
+                  {user?.email || (user?.isGuest ? 'Guest Learner' : 'No account email')}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">
+                {completedCount} / {totalLevels} Levels Mastered · World {currentStage.stageNumber}: {currentStage.title}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              sound.playClick();
-              onClose();
-            }}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              id="profile-modal-signout-btn"
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-300 dark:hover:border-rose-800/80 hover:bg-rose-50/50 dark:hover:bg-rose-950/30 text-xs font-bold transition-all cursor-pointer shadow-2xs"
+              title="Sign out and switch to another account"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Log Out / Switch Account</span>
+              <span className="sm:hidden">Sign Out</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                sound.playClick();
+                onClose();
+              }}
+              className="p-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer shadow-2xs"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        {/* Tab Selection */}
-        <div className="flex items-center gap-1.5 px-5 py-2.5 border-b border-zinc-200 bg-zinc-50/40">
-          <button
-            type="button"
-            onClick={() => {
-              sound.playClick();
-              setActiveTab('journey');
-            }}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              activeTab === 'journey'
-                ? 'bg-zinc-900 text-white shadow-2xs'
-                : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100'
-            }`}
-          >
-            World Territories
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              sound.playClick();
-              setActiveTab('discoveries');
-            }}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              activeTab === 'discoveries'
-                ? 'bg-zinc-900 text-white shadow-2xs'
-                : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100'
-            }`}
-          >
-            Milestones ({discoveries.filter(d => d.unlocked).length}/{discoveries.length})
-          </button>
+        {/* Top Tab Bar */}
+        <div className="flex items-center gap-2 px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
           <button
             type="button"
             onClick={() => {
               sound.playClick();
               setActiveTab('settings');
             }}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`px-4 py-2 rounded-xl text-xs transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
               activeTab === 'settings'
-                ? 'bg-zinc-900 text-white shadow-2xs'
-                : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100'
+                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-bold shadow-xs'
+                : 'bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-semibold hover:bg-slate-100 dark:hover:bg-slate-700'
             }`}
           >
-            Audio & Settings
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Settings & Preferences</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              sound.playClick();
+              setActiveTab('journey');
+            }}
+            className={`px-4 py-2 rounded-xl text-xs transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
+              activeTab === 'journey'
+                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-bold shadow-xs'
+                : 'bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-semibold hover:bg-slate-100 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5" />
+            <span>World Territories</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              sound.playClick();
+              setActiveTab('discoveries');
+            }}
+            className={`px-4 py-2 rounded-xl text-xs transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
+              activeTab === 'discoveries'
+                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-bold shadow-xs'
+                : 'bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-semibold hover:bg-slate-100 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Award className="w-3.5 h-3.5" />
+            <span>Milestones & Badges ({discoveries.filter(d => d.unlocked).length}/{discoveries.length})</span>
           </button>
         </div>
 
         {/* Content Area */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className={`flex-1 min-h-0 bg-white dark:bg-slate-900 ${activeTab === 'settings' ? 'overflow-hidden flex flex-col' : 'overflow-y-auto'}`}>
+          {activeTab === 'settings' && (
+            <SettingsView
+              onClose={onClose}
+              onNavigateToJourney={() => {
+                onClose();
+                onSelectLevel(1);
+              }}
+            />
+          )}
+
           {activeTab === 'journey' && (
-            <div className="space-y-3">
-              <div className="p-4 rounded-2xl bg-zinc-50 border border-zinc-200 flex items-center justify-between">
-                <div>
-                  <span className="text-xs font-mono uppercase text-zinc-500 block font-semibold">Total Progress</span>
-                  <span className="text-2xl font-display font-bold text-zinc-900">
-                    {completedCount} <span className="text-xs font-normal text-zinc-500">of {totalLevels} Levels Mastered</span>
-                  </span>
+            <div className="p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                  <div>
+                    <span className="text-xs font-mono uppercase text-slate-500 dark:text-slate-400 block font-semibold">Total Progress</span>
+                    <span className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+                      {completedCount} <span className="text-xs font-normal text-slate-500 dark:text-slate-400">of {totalLevels} Levels</span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.playClick();
+                      onSelectLevel(currentLevelNum);
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold hover:bg-slate-800 dark:hover:bg-white transition-colors shadow-xs cursor-pointer"
+                  >
+                    Resume L{currentLevelNum}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    sound.playClick();
-                    onSelectLevel(currentLevelNum);
-                    onClose();
-                  }}
-                  className="px-4 py-2 rounded-xl bg-zinc-900 text-white font-display font-bold text-xs uppercase tracking-wider hover:bg-zinc-800 transition-all shadow-xs cursor-pointer"
-                >
-                  Resume Level {currentLevelNum}
-                </button>
+
+                {/* Reactive Daily Target Goal Display */}
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                  <div>
+                    <span className="text-xs font-mono uppercase text-slate-500 dark:text-slate-400 block font-semibold">Daily Practice Target</span>
+                    <span className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 mt-0.5">
+                      {settings.dailyTargetGoal === '5_MIN' && '5 mins / day (Spark)'}
+                      {settings.dailyTargetGoal === '10_MIN' && '10 mins / day (Steady)'}
+                      {settings.dailyTargetGoal === '15_MIN' && '15 mins / day (Accelerated)'}
+                      {settings.dailyTargetGoal === '1_LEVEL' && '1 Level / day (Daily Mastery)'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.playClick();
+                      setActiveTab('settings');
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-300 text-xs font-semibold hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  >
+                    Adjust
+                  </button>
+                </div>
               </div>
 
-              {/* Worlds List */}
-              <div className="space-y-2">
-                <span className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-500 block">
-                  12 Worlds of Communication Mastery
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {JOURNEY_STAGES.map((stg) => {
-                    const isCompleted = completedCount >= stg.levelRange[1];
-                    const isCurrent = currentStage.stageNumber === stg.stageNumber;
-                    const isStageUnlocked = stg.stageNumber === 1 || completedCount >= stg.levelRange[0] - 1;
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Curriculum Worlds Overview
+                </h3>
+
+                <div className="grid gap-2">
+                  {JOURNEY_STAGES.map((stage) => {
+                    const isCurrentStage = currentStage.stageNumber === stage.stageNumber;
+                    const stageStart = stage.levelRange[0];
+                    const stageEnd = stage.levelRange[1];
+                    const stageLevels = Array.from(
+                      { length: stageEnd - stageStart + 1 },
+                      (_, i) => stageStart + i
+                    );
+                    const completedInStage = stageLevels.filter(lvl =>
+                      journeyState?.levels?.[lvl]?.status === 'COMPLETED'
+                    ).length;
+                    const isUnlocked = stageStart <= (journeyState?.currentLevel || 1);
 
                     return (
                       <div
-                        key={stg.stageNumber}
-                        onClick={() => {
-                          sound.playClick();
-                          if (!isStageUnlocked) {
-                            onSelectLevel(currentLevelNum);
-                          } else {
-                            onSelectLevel(stg.levelRange[0]);
-                          }
-                          onClose();
-                        }}
-                        className={`p-3.5 rounded-xl border text-left cursor-pointer transition-all ${
-                          isCurrent
-                            ? 'bg-zinc-900 text-white border-zinc-900 shadow-sm'
-                            : isCompleted
-                            ? 'bg-emerald-50/50 border-emerald-200 text-zinc-900 hover:border-emerald-300'
-                            : isStageUnlocked
-                            ? 'bg-white border-zinc-200 text-zinc-700 hover:border-zinc-300'
-                            : 'bg-zinc-50/70 border-zinc-200/80 text-zinc-400 opacity-80'
+                        key={stage.stageNumber}
+                        className={`p-3.5 rounded-2xl border transition-all flex items-center justify-between ${
+                          isCurrentStage
+                            ? 'bg-white dark:bg-slate-800 border-2 border-slate-900 dark:border-slate-100 shadow-sm'
+                            : isUnlocked
+                            ? 'bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                            : 'bg-slate-50/60 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 opacity-60'
                         }`}
                       >
-                        <div className="flex items-center justify-between mb-1">
-                          <span className={`text-[10px] font-mono font-bold uppercase ${isCurrent ? 'text-zinc-300' : 'text-zinc-500'}`}>
-                            World {stg.stageNumber} · L{stg.levelRange[0]}-{stg.levelRange[1]}
-                          </span>
-                          {isCompleted ? (
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          ) : isCurrent ? (
-                            <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                          ) : (
-                            <Lock className="w-3 h-3 text-zinc-400" />
-                          )}
+                        <div className="flex items-center gap-3">
+                          <div
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center font-mono font-bold text-xs shrink-0 ${
+                              isCurrentStage
+                                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                                : isUnlocked
+                                ? 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200/60 dark:border-slate-600'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-600'
+                            }`}
+                          >
+                            {stage.stageNumber < 10 ? `0${stage.stageNumber}` : stage.stageNumber}
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                                {stage.title}
+                              </h4>
+                              {isCurrentStage && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold border border-emerald-200 dark:border-emerald-800">
+                                  Current
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                              Levels {stageStart} - {stageEnd} · {completedInStage} of {stageLevels.length} Done
+                            </span>
+                          </div>
                         </div>
-                        <div className={`text-xs font-display font-bold ${isCurrent ? 'text-white' : isStageUnlocked ? 'text-zinc-900' : 'text-zinc-500'}`}>
-                          {stg.title}
-                        </div>
+
+                        {isUnlocked && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sound.playClick();
+                              onSelectLevel(stageStart);
+                            }}
+                            className="p-2 rounded-lg text-slate-400 dark:text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                          >
+                            <ChevronRight className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -245,128 +350,52 @@ export const GameProfileModal: React.FC<GameProfileModalProps> = ({
           )}
 
           {activeTab === 'discoveries' && (
-            <div className="space-y-2.5">
+            <div className="p-6 space-y-3">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Unlock prestigious achievements by advancing through curriculum stages and completing practice drills.
+              </p>
+
               {discoveries.map((disc) => {
                 const Icon = disc.icon;
                 return (
                   <div
                     key={disc.id}
-                    className={`p-3.5 rounded-2xl border flex items-center gap-3 transition-all ${
+                    className={`p-3.5 rounded-2xl border flex items-center gap-3.5 transition-all ${
                       disc.unlocked
-                        ? 'bg-white border-zinc-200 text-zinc-900 shadow-2xs'
-                        : 'bg-zinc-50 border-zinc-200 text-zinc-400 opacity-60'
+                        ? 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 shadow-2xs'
+                        : 'bg-slate-50/60 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800 opacity-60'
                     }`}
                   >
                     <div
                       className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                         disc.unlocked
-                          ? 'bg-zinc-900 text-white'
-                          : 'bg-zinc-200 text-zinc-400'
+                          ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                          : 'bg-slate-100 dark:bg-slate-700 text-slate-400 dark:text-slate-600'
                       }`}
                     >
                       <Icon className="w-4 h-4" />
                     </div>
                     <div className="flex-1">
                       <div className="flex items-center gap-2">
-                        <h4 className="text-xs font-display font-bold text-zinc-900">
+                        <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
                           {disc.title}
                         </h4>
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-100 text-zinc-600">
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-600">
                           {disc.tier}
                         </span>
                       </div>
-                      <p className="text-xs text-zinc-500 mt-0.5">
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                         {disc.desc}
                       </p>
                     </div>
                     {disc.unlocked ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     ) : (
-                      <Lock className="w-4 h-4 text-zinc-400 shrink-0" />
+                      <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
                     )}
                   </div>
                 );
               })}
-            </div>
-          )}
-
-          {activeTab === 'settings' && (
-            <div className="space-y-4">
-              <div className="p-4 rounded-2xl bg-zinc-50 border border-zinc-200 space-y-4">
-                <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-700">
-                  Sound & Audio Ambience
-                </h3>
-
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2.5 text-xs text-zinc-800">
-                    <Music className="w-4 h-4 text-zinc-600" />
-                    <span>Atmospheric Background Chords</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={musicOn}
-                    onChange={(e) => {
-                      const v = e.target.checked;
-                      setMusicOn(v);
-                      sound.setMusicEnabled(v);
-                    }}
-                    className="w-4 h-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-900 cursor-pointer"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2.5 text-xs text-zinc-800">
-                    <Volume2 className="w-4 h-4 text-zinc-600" />
-                    <span>Tactile Audio Effects (SFX)</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={sfxOn}
-                    onChange={(e) => {
-                      const v = e.target.checked;
-                      setSfxOn(v);
-                      sound.setSfxEnabled(v);
-                    }}
-                    className="w-4 h-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-900 cursor-pointer"
-                  />
-                </div>
-
-                <div className="space-y-1.5 pt-2 border-t border-zinc-200">
-                  <div className="flex items-center justify-between text-xs text-zinc-600 font-mono">
-                    <span>Master Volume</span>
-                    <span>{Math.round(volume * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.05"
-                    value={volume}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value);
-                      setVolume(v);
-                      sound.setVolume(v);
-                    }}
-                    className="w-full accent-zinc-900 cursor-pointer"
-                  />
-                </div>
-              </div>
-
-              {/* Account Sign Out */}
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    sound.playClick();
-                    onClose();
-                    logout();
-                  }}
-                  className="w-full py-2.5 px-4 rounded-xl border border-zinc-300 hover:bg-zinc-100 text-zinc-700 font-semibold text-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>Sign Out of Communication Mastery</span>
-                </button>
-              </div>
             </div>
           )}
         </div>

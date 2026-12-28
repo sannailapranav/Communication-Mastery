@@ -398,6 +398,10 @@ class SoundEngine {
     this.playSuccessChime();
   }
 
+  public playLevelUp() {
+    this.playSuccessChime();
+  }
+
   public playWhoosh() {
     if (!this.isSfxOn) return;
     this.initContext();

@@ -132,6 +132,24 @@ export function getFriendlyOAuthErrorMessage(rawError: string | null | undefined
 }
 
 /**
+ * Synchronously constructs the direct Google OAuth URL for Supabase.
+ * Useful for opening popup windows immediately within a user click event to prevent popup blockers.
+ */
+export function getGoogleOAuthUrlSync(customRedirectUri?: string): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin.replace(/\/$/, '') : '';
+  const redirectUrl = customRedirectUri || `${origin}/auth/callback`;
+  const base = SUPABASE_URL.replace(/\/$/, '');
+  const params = new URLSearchParams({
+    provider: 'google',
+    redirect_to: redirectUrl,
+    scopes: 'openid email profile',
+    prompt: 'select_account',
+    access_type: 'offline'
+  });
+  return `${base}/auth/v1/authorize?${params.toString()}`;
+}
+
+/**
  * Obtains the Supabase Google OAuth authorization URL without redirecting the current window.
  * Configured with skipBrowserRedirect: true so the URL can be opened in a separate popup window or tab,
  * completely avoiding Google's X-Frame-Options: DENY / CSP restrictions inside iframes.
@@ -157,8 +175,8 @@ export async function getGoogleOAuthUrl(customRedirectUri?: string): Promise<{ u
         redirectTo: redirectUrl,
         scopes: 'openid email profile',
         queryParams: {
-          access_type: 'offline',
-          prompt: 'select_account'
+          prompt: 'select_account',
+          access_type: 'offline'
         },
         skipBrowserRedirect: true
       }
@@ -182,8 +200,16 @@ export async function getGoogleOAuthUrl(customRedirectUri?: string): Promise<{ u
       return { error: errNoUrl };
     }
 
-    console.log('[Supabase OAuth] Successfully generated OAuth URL:', data.url);
-    return { url: data.url };
+    let finalUrl = data.url;
+    try {
+      const urlObj = new URL(finalUrl);
+      urlObj.searchParams.set('prompt', 'select_account');
+      urlObj.searchParams.set('access_type', 'offline');
+      finalUrl = urlObj.toString();
+    } catch {}
+
+    console.log('[Supabase OAuth] Successfully generated OAuth URL with prompt=select_account:', finalUrl);
+    return { url: finalUrl };
   } catch (err: any) {
     console.error('[Supabase OAuth] Unexpected exception in getGoogleOAuthUrl:', err);
     return { error: err?.message || 'Failed to initiate Google OAuth URL', rawError: err };
@@ -371,12 +397,12 @@ export async function resendConfirmationEmail(email: string): Promise<{ error?: 
 }
 
 /**
- * Signs out from Supabase Auth.
+ * Signs out from Supabase Auth globally.
  */
 export async function signOutSupabase(): Promise<void> {
   if (clientInstance) {
     try {
-      await clientInstance.auth.signOut();
+      await clientInstance.auth.signOut({ scope: 'global' });
     } catch (err) {
       console.warn('Supabase sign out error:', err);
     }

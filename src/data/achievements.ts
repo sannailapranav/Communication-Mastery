@@ -4,7 +4,7 @@ export const MASTER_ACHIEVEMENTS: Achievement[] = [
   {
     id: 'ach-first-lesson',
     title: 'First Step to Mastery',
-    description: 'Completed your very first Communication Mastery lesson.',
+    description: 'Completed your very first Infirien lesson.',
     icon: 'Sparkles'
   },
   {

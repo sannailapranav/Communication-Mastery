@@ -52,6 +52,7 @@ export interface UserProfile {
   conversationalStyle?: ConversationalStyle;
   locale?: string;
   currentModule?: string;
+  role?: string;
   isOnboarded: boolean;
   isGuest?: boolean;
   createdAt: string;
@@ -298,7 +299,18 @@ export interface FrameworkExample {
   keyDistinction: string;
 }
 
+export interface OnboardingPayload {
+  learningLevel?: LearningLevel;
+  goals?: CommunicationGoal[];
+  motherTongue?: string;
+  learningLanguage?: string;
+  preferredAILanguage?: string;
+  scriptPreference?: ScriptPreference;
+  conversationalStyle?: ConversationalStyle;
+}
+
 export interface FrameworkExercise {
+  title?: string;
   prompt: string;
   scenario: string;
   frameworkGuidance: string;
@@ -340,6 +352,7 @@ export interface JourneyLevelData {
   frameworkFormula: string;
   frameworkSteps: string[];
   estimatedMinutes: number;
+  prompt?: string;
   whenToUse: {
     idealSituations: string[];
     whenToAvoid?: string[];
@@ -371,8 +384,11 @@ export interface JourneyLevelData {
     rule: string;
     actionableHabit: string;
     closingReflection: string;
+    explanation?: string;
   };
   corePremise?: string;
+  commonMistakes?: string[];
+  summaryTakeaway?: string;
 }
 
 export interface IndividualAnswerFeedback {
@@ -463,17 +479,14 @@ export interface NormalAiConversation {
   updatedAt: string;
 }
 
-export interface GroundingSource {
-  title?: string;
-  uri: string;
-}
-
-export interface ReasoningStep {
+export interface ChatAttachment {
   id: string;
-  label: string;
-  detail?: string;
-  status: 'pending' | 'in_progress' | 'completed';
-  timestamp?: number;
+  name: string;
+  type: 'image' | 'file';
+  mimeType: string;
+  size?: number;
+  dataUrl?: string;
+  textSnippet?: string;
 }
 
 export interface NormalAiMessage {
@@ -482,9 +495,7 @@ export interface NormalAiMessage {
   userId?: string;
   role: 'user' | 'model';
   content: string;
-  reasoningSteps?: ReasoningStep[];
-  groundingSources?: GroundingSource[];
-  webSearchQueries?: string[];
+  attachments?: ChatAttachment[];
   createdAt: string;
 }
 

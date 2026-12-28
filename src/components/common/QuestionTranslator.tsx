@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { useUserSettings } from '../../context/UserSettingsContext';
 import { api } from '../../services/api';
 import { Languages, Loader2 } from 'lucide-react';
 
@@ -18,6 +19,7 @@ export const QuestionTranslator: React.FC<QuestionTranslatorProps> = ({
   className = ''
 }) => {
   const { user } = useAuth();
+  const { settings } = useUserSettings();
 
   const [isOpen, setIsOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -25,10 +27,17 @@ export const QuestionTranslator: React.FC<QuestionTranslatorProps> = ({
   const [languageLabel, setLanguageLabel] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Determine user's active selected language
-  const userPreferredAiLang = user?.preferredAILanguage;
+  // Determine user's active selected language from Settings or User Profile
+  const userPreferredAiLang = settings.defaultTranslatorLanguage || user?.preferredAILanguage;
   const userMotherTongue = user?.motherTongue;
-  const userScriptPref = user?.scriptPreference;
+  const userScriptPref = settings.defaultTranslatorLanguage?.includes('Native') ||
+    settings.defaultTranslatorLanguage?.includes('తెలుగు') ||
+    settings.defaultTranslatorLanguage?.includes('हिन्दी') ||
+    settings.defaultTranslatorLanguage?.includes('தமிழ்') ||
+    settings.defaultTranslatorLanguage?.includes('ಕನ್ನಡ') ||
+    settings.defaultTranslatorLanguage?.includes('मराठी')
+      ? 'native'
+      : user?.scriptPreference;
 
   // Determine if user selected English exclusively (where translation is unnecessary)
   const isStrictlyEnglish =
@@ -66,30 +75,38 @@ export const QuestionTranslator: React.FC<QuestionTranslatorProps> = ({
     setIsLoading(true);
     setErrorMessage(null);
 
-    try {
-      const res = await api.translateQuestion({
-        text: questionText,
-        targetLanguage: effectiveLangName,
-        scriptPreference: userScriptPref
-      });
+    // Attempt with 1 automated retry for high-demand spikes
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await api.translateQuestion({
+          text: questionText,
+          targetLanguage: effectiveLangName,
+          scriptPreference: userScriptPref
+        });
 
-      if (res.translated) {
-        setTranslatedText(res.translated);
-        setLanguageLabel(res.languageLabel || effectiveLangName);
-        setIsOpen(true);
-      } else {
-        throw new Error("Translation isn't available right now. Please try again.");
+        if (res.translated) {
+          setTranslatedText(res.translated);
+          setLanguageLabel(res.languageLabel || effectiveLangName);
+          setIsOpen(true);
+          setErrorMessage(null);
+          setIsLoading(false);
+          return;
+        }
+      } catch (err: any) {
+        if (attempt === 0) {
+          // Pause 750ms before single retry pass
+          await new Promise(r => setTimeout(r, 750));
+          continue;
+        }
+        console.warn('Question translation failed after retry:', err);
+        setErrorMessage(
+          err?.message && err.message.includes("Translation isn't available")
+            ? err.message
+            : "Translation isn't available right now. Please try again."
+        );
       }
-    } catch (err: any) {
-      console.warn('Question translation failed:', err);
-      setErrorMessage(
-        err?.message && err.message.includes("Translation isn't available")
-          ? err.message
-          : "Translation isn't available right now. Please try again."
-      );
-    } finally {
-      setIsLoading(false);
     }
+    setIsLoading(false);
   };
 
   const handleHide = () => {
@@ -100,17 +117,17 @@ export const QuestionTranslator: React.FC<QuestionTranslatorProps> = ({
   // Color schemes based on container variant
   const isDark = variant === 'dark';
   const actionBtnColor = isDark
-    ? 'text-stone-400 hover:text-white hover:bg-stone-800/80'
-    : 'text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100';
+    ? 'text-zinc-400 hover:text-white hover:bg-zinc-800/80'
+    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800';
 
   const boxBg = isDark
-    ? 'bg-stone-800/90 border-stone-700/80 text-stone-100'
-    : 'bg-zinc-100/90 border-zinc-200 text-zinc-900';
+    ? 'bg-zinc-900/90 border-zinc-800 text-zinc-100'
+    : 'bg-zinc-100/90 dark:bg-zinc-900/90 border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100';
 
-  const labelColor = isDark ? 'text-stone-400' : 'text-zinc-600';
+  const labelColor = isDark ? 'text-zinc-400' : 'text-zinc-600 dark:text-zinc-400';
   const hideBtnColor = isDark
-    ? 'text-stone-400 hover:text-stone-200'
-    : 'text-zinc-600 hover:text-zinc-950';
+    ? 'text-zinc-400 hover:text-zinc-200'
+    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200';
 
   return (
     <div className={`mt-2.5 pt-1 flex flex-col items-start select-text ${className}`}>
@@ -162,13 +179,23 @@ export const QuestionTranslator: React.FC<QuestionTranslatorProps> = ({
       {errorMessage && (
         <div className="mt-1.5 text-xs text-amber-800 bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-200 flex items-center justify-between gap-2 w-full">
           <span>{errorMessage}</span>
-          <button
-            type="button"
-            onClick={() => setErrorMessage(null)}
-            className="text-[11px] text-amber-700 hover:text-amber-900 underline ml-auto"
-          >
-            Dismiss
-          </button>
+          <div className="flex items-center gap-2 ml-auto shrink-0">
+            <button
+              type="button"
+              onClick={handleTranslate}
+              className="text-[11px] font-semibold text-amber-900 hover:underline"
+            >
+              Try Again
+            </button>
+            <span className="text-amber-300">|</span>
+            <button
+              type="button"
+              onClick={() => setErrorMessage(null)}
+              className="text-[11px] text-amber-700 hover:text-amber-900 underline"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
     </div>

@@ -1,10 +1,12 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { UserProfile, LearningLevel, CommunicationGoal } from '../types';
-import { api, getStoredToken, getStoredUser, setStoredToken, setStoredUser } from '../services/api';
+import { api, getStoredToken, getStoredUser, setStoredToken, setStoredUser, clearAuthStorage } from '../services/api';
+import { isAuthorizedAdmin } from '../config/admin';
 import {
   initializeSupabase,
   getSupabase,
   getGoogleOAuthUrl,
+  getGoogleOAuthUrlSync,
   signInWithGoogle as sbSignInWithGoogle,
   signInWithEmailPassword as sbSignInWithEmailPassword,
   signUpWithEmailPassword as sbSignUpWithEmailPassword,
@@ -24,11 +26,12 @@ interface AuthContextType {
   login: (email: string, pass: string) => Promise<void>;
   signup: (email: string, pass: string, name: string) => Promise<{ requiresEmailConfirmation: boolean }>;
   loginWithGoogle: (customRedirectUri?: string) => Promise<void>;
-  logout: () => Promise<void>;
+  cancelGoogleLogin: () => void;
+  logout: (targetRedirect?: string | unknown) => Promise<void>;
   updateProfile: (updates: Partial<UserProfile>) => Promise<void>;
   completeOnboarding: (
-    level: LearningLevel,
-    goals: CommunicationGoal[],
+    levelOrPayload: LearningLevel | import('../types').OnboardingPayload,
+    goals?: CommunicationGoal[],
     motherTongue?: string,
     learningLanguage?: string,
     preferredAILanguage?: string,
@@ -96,44 +99,75 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 2. If Supabase is available, subscribe to official auth state changes
       if (ready && supabase) {
         try {
+          const { data: { user: authUser } } = await supabase.auth.getUser();
           const { data: { session } } = await supabase.auth.getSession();
-          if (session && session.access_token) {
+
+          if (session && session.access_token && authUser) {
+            const cachedUser = getStoredUser();
+            // Stale check: Never fall back to previous cached localStorage data if the active Supabase auth email does not match
+            if (cachedUser?.email && authUser.email && cachedUser.email.trim().toLowerCase() !== authUser.email.trim().toLowerCase()) {
+              console.warn('[AuthContext] Purging mismatched cached user data:', cachedUser.email, '!=', authUser.email);
+              clearAuthStorage();
+            }
+
             setStoredToken(session.access_token);
             try {
               const profileRes = await api.syncSupabaseUser(session.access_token);
+              const activeEmail = authUser.email || profileRes.user.email || '';
+              const activeUser: UserProfile = {
+                ...profileRes.user,
+                id: authUser.id,
+                email: activeEmail,
+                role: isAuthorizedAdmin(activeEmail) ? 'admin' : (profileRes.user.role === 'admin' ? 'admin' : 'learner')
+              };
+              setStoredUser(activeUser);
               if (isMounted) {
-                setUser(profileRes.user);
+                setUser(activeUser);
                 setIsLoading(false);
               }
             } catch (syncErr) {
               console.warn('Initial Supabase user sync error:', syncErr);
-              // Fallback to getMe
-              const profile = await api.getMe().catch(() => null);
+              const activeEmail = authUser.email || '';
+              const fallbackUser: UserProfile = {
+                id: authUser.id,
+                email: activeEmail,
+                displayName: authUser.user_metadata?.full_name || authUser.user_metadata?.name || (authUser.email ? authUser.email.split('@')[0] : 'Learner'),
+                avatarUrl: authUser.user_metadata?.avatar_url,
+                learningLevel: 'Beginner',
+                goals: ['Speak English confidently'],
+                motherTongue: 'English',
+                learningLanguage: 'English',
+                preferredAILanguage: 'English',
+                scriptPreference: 'romanized',
+                conversationalStyle: 'natural',
+                locale: 'en-US',
+                currentModule: 'communication-mastery',
+                role: isAuthorizedAdmin(activeEmail) ? 'admin' : 'learner',
+                isOnboarded: false,
+                createdAt: authUser.created_at || new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+              };
+              setStoredUser(fallbackUser);
               if (isMounted) {
-                setUser(profile);
+                setUser(fallbackUser);
                 setIsLoading(false);
               }
             }
           } else {
-            // Check existing stored token
-            const stored = getStoredToken();
-            if (stored) {
-              try {
-                const me = await api.getMe();
-                if (isMounted) setUser(me);
-              } catch {
-                api.logout();
-                if (isMounted) setUser(null);
-              }
-            } else {
-              api.logout();
-              if (isMounted) setUser(null);
-            }
+            // No valid active Supabase session/authUser: purge old cached auth keys
+            clearAuthStorage();
+            api.logout();
+            if (isMounted) setUser(null);
             if (isMounted) setIsLoading(false);
           }
         } catch (err) {
           console.error('Error reading Supabase session:', err);
-          if (isMounted) setIsLoading(false);
+          clearAuthStorage();
+          api.logout();
+          if (isMounted) {
+            setUser(null);
+            setIsLoading(false);
+          }
         }
 
         // Listen to live Supabase auth events
@@ -143,16 +177,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
             if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
               if (session?.access_token) {
+                const { data: { user: authUser } } = await supabase.auth.getUser(session.access_token);
+                const cached = getStoredUser();
+                if (cached?.email && authUser?.email && cached.email.trim().toLowerCase() !== authUser.email.trim().toLowerCase()) {
+                  clearAuthStorage();
+                }
                 setStoredToken(session.access_token);
                 try {
                   const sync = await api.syncSupabaseUser(session.access_token);
-                  if (isMounted) setUser(sync.user);
+                  const activeEmail = authUser?.email || sync.user.email || '';
+                  const activeUser: UserProfile = {
+                    ...sync.user,
+                    id: authUser?.id || sync.user.id,
+                    email: activeEmail,
+                    role: isAuthorizedAdmin(activeEmail) ? 'admin' : (sync.user.role === 'admin' ? 'admin' : 'learner')
+                  };
+                  setStoredUser(activeUser);
+                  if (isMounted) setUser(activeUser);
                 } catch {
-                  const me = await api.getMe().catch(() => null);
-                  if (isMounted && me) setUser(me);
+                  if (authUser) {
+                    const activeEmail = authUser.email || '';
+                    const fallbackUser: UserProfile = {
+                      id: authUser.id,
+                      email: activeEmail,
+                      displayName: authUser.user_metadata?.full_name || (authUser.email ? authUser.email.split('@')[0] : 'Learner'),
+                      avatarUrl: authUser.user_metadata?.avatar_url,
+                      learningLevel: 'Beginner',
+                      goals: ['Speak English confidently'],
+                      motherTongue: 'English',
+                      learningLanguage: 'English',
+                      preferredAILanguage: 'English',
+                      scriptPreference: 'romanized',
+                      conversationalStyle: 'natural',
+                      locale: 'en-US',
+                      currentModule: 'communication-mastery',
+                      role: isAuthorizedAdmin(activeEmail) ? 'admin' : 'learner',
+                      isOnboarded: false,
+                      createdAt: authUser.created_at || new Date().toISOString(),
+                      updatedAt: new Date().toISOString()
+                    };
+                    setStoredUser(fallbackUser);
+                    if (isMounted) setUser(fallbackUser);
+                  }
                 }
               }
             } else if (event === 'SIGNED_OUT') {
+              clearAuthStorage();
               api.logout();
               if (isMounted) setUser(null);
             }
@@ -186,16 +256,57 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Listen for OAuth message from popups if any
     const handleWindowMessage = async (event: MessageEvent) => {
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
-        if (event.data?.user) {
-          setUser(event.data.user);
-        } else {
-          try {
-            const fresh = await api.getMe();
-            setUser(fresh);
-          } catch (e) {
-            console.error('Failed to get user after OAuth popup:', e);
+        const token = event.data?.token;
+        const refreshToken = event.data?.refreshToken;
+        const incomingUser = event.data?.user;
+
+        if (token) {
+          setStoredToken(token);
+          const supabase = getSupabase();
+          if (supabase) {
+            try {
+              supabase.auth.setSession({
+                access_token: token,
+                refresh_token: refreshToken || ''
+              }).catch(() => {});
+            } catch {}
           }
         }
+
+        if (incomingUser) {
+          setStoredUser(incomingUser);
+          if (isMounted) setUser(incomingUser);
+        } else if (token) {
+          try {
+            const syncRes = await api.syncSupabaseUser(token);
+            if (syncRes?.user) {
+              setStoredUser(syncRes.user);
+              if (isMounted) setUser(syncRes.user);
+            }
+          } catch (syncErr) {
+            console.warn('[AuthContext] syncSupabaseUser warning in handleWindowMessage:', syncErr);
+            const activeToken = token || getStoredToken();
+            if (activeToken) {
+              try {
+                const fresh = await api.getMe();
+                if (isMounted) setUser(fresh);
+              } catch (e) {
+                console.warn('[AuthContext] Fallback getMe error:', e);
+              }
+            }
+          }
+        } else {
+          const activeToken = getStoredToken();
+          if (activeToken) {
+            try {
+              const fresh = await api.getMe();
+              if (isMounted) setUser(fresh);
+            } catch (e) {
+              console.warn('[AuthContext] getMe with existing token error:', e);
+            }
+          }
+        }
+
         if (event.data?.journeyState) {
           window.dispatchEvent(new CustomEvent('journey:state-synced', { detail: event.data.journeyState }));
         }
@@ -222,6 +333,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = async (email: string, pass: string) => {
     setError(null);
+    // Completely purge old cached user profile keys from localStorage
+    clearAuthStorage();
+    api.logout();
 
     const supabase = getSupabase();
     if (supabase) {
@@ -230,14 +344,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (sbError || !session) {
           throw new Error(sbError || 'Invalid email or password.');
         }
+
+        const { data: { user: authUser } } = await supabase.auth.getUser(session.access_token);
         setStoredToken(session.access_token);
         const syncResult = await api.syncSupabaseUser(session.access_token);
-        setUser(syncResult.user);
+
+        const activeEmail = authUser?.email || session.user.email || email;
+        // Always overwrite the user state strictly with the freshly authenticated Supabase session user
+        const activeUser: UserProfile = {
+          ...syncResult.user,
+          id: authUser?.id || session.user.id,
+          email: activeEmail,
+          role: isAuthorizedAdmin(activeEmail) ? 'admin' : (syncResult.user.role === 'admin' ? 'admin' : 'learner')
+        };
+
+        setStoredUser(activeUser);
+        setUser(activeUser);
+
         if (syncResult.journeyState) {
           window.dispatchEvent(new CustomEvent('journey:state-synced', { detail: syncResult.journeyState }));
         }
         return;
       } catch (err: any) {
+        clearAuthStorage();
+        api.logout();
         const actualError = err?.message || 'Invalid email or password.';
         setError(actualError);
         throw new Error(actualError);
@@ -247,8 +377,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Fallback if Supabase not configured
     try {
       const res = await api.login(email, pass);
-      setUser(res.user);
+      const activeEmail = res.user.email || email;
+      const userWithRole: UserProfile = {
+        ...res.user,
+        role: isAuthorizedAdmin(activeEmail) ? 'admin' : (res.user.role === 'admin' ? 'admin' : 'learner')
+      };
+      setStoredUser(userWithRole);
+      setUser(userWithRole);
     } catch (err: any) {
+      clearAuthStorage();
+      api.logout();
       setError(err.message || 'Login failed');
       throw err;
     }
@@ -274,28 +412,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (session) {
           console.log('[AuthContext] Supabase session acquired. Syncing user with backend database...');
           setStoredToken(session.access_token);
+          const activeEmail = session.user.email || email;
           try {
             const syncResult = await api.syncSupabaseUser(session.access_token);
-            setUser(syncResult.user);
+            const activeUser: UserProfile = {
+              ...syncResult.user,
+              role: isAuthorizedAdmin(activeEmail) ? 'admin' : (syncResult.user.role === 'admin' ? 'admin' : 'learner')
+            };
+            setStoredUser(activeUser);
+            setUser(activeUser);
           } catch (syncErr) {
             console.warn('[AuthContext] syncSupabaseUser warning, using local profile state:', syncErr);
-            setUser({
+            const activeUser: UserProfile = {
               id: session.user.id,
-              email: session.user.email || email,
-              displayName: name || (session.user.email ? session.user.email.split('@')[0] : 'Learner'),
+              email: activeEmail,
+              displayName: name || (activeEmail ? activeEmail.split('@')[0] : 'Learner'),
               learningLevel: 'Beginner',
               goals: ['Speak English confidently', 'Improve conversations'],
-              motherTongue: 'Telugu',
+              motherTongue: 'English',
               learningLanguage: 'English',
-              preferredAILanguage: 'Telugu (Tenglish)',
+              preferredAILanguage: 'English',
               scriptPreference: 'romanized',
               conversationalStyle: 'natural',
               locale: 'en-US',
               currentModule: 'communication-mastery',
+              role: isAuthorizedAdmin(activeEmail) ? 'admin' : 'learner',
               isOnboarded: false,
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString()
-            });
+            };
+            setStoredUser(activeUser);
+            setUser(activeUser);
           }
           return { requiresEmailConfirmation: false };
         } else if (sbUser) {
@@ -319,7 +466,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       console.log('[AuthContext] Supabase not available, using fallback API register...');
       const res = await api.register(email, pass, name);
-      setUser(res.user);
+      const activeEmail = res.user.email || email;
+      const userWithRole: UserProfile = {
+        ...res.user,
+        role: isAuthorizedAdmin(activeEmail) ? 'admin' : (res.user.role === 'admin' ? 'admin' : 'learner')
+      };
+      setStoredUser(userWithRole);
+      setUser(userWithRole);
       return { requiresEmailConfirmation: false };
     } catch (err: any) {
       console.error('[AuthContext.signup] Caught error during fallback registration:', err);
@@ -327,6 +480,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setError(actualMessage);
       throw new Error(actualMessage);
     }
+  };
+
+  let activeOAuthAbortFn: (() => void) | null = null;
+
+  const cancelGoogleLogin = () => {
+    if (activeOAuthAbortFn) {
+      activeOAuthAbortFn();
+      activeOAuthAbortFn = null;
+    }
+    clearError();
   };
 
   const loginWithGoogle = async (customRedirectUri?: string): Promise<void> => {
@@ -339,107 +502,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
     const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
 
-    console.log('[AuthContext] loginWithGoogle started. Opening popup placeholder...');
+    // 1. Obtain the direct OAuth URL (synchronously to guarantee user gesture context)
+    let targetUrl = getGoogleOAuthUrlSync(customRedirectUri);
+    if (!targetUrl) {
+      const res = await getGoogleOAuthUrl(customRedirectUri);
+      targetUrl = res.url || '';
+      if (!targetUrl) {
+        const msg = res.error || 'Failed to initialize Google sign-in';
+        setError(msg);
+        throw new Error(msg);
+      }
+    }
 
-    // Open popup window immediately during user gesture to prevent browser popup blockers
+    console.log('[AuthContext] loginWithGoogle opening popup to OAuth provider:', targetUrl);
+    setPopupBlockedUrl(targetUrl);
+
+    // 2. Open popup directly with the provider authorization URL (AI Studio iframe requirement)
     let popupWindow: Window | null = null;
     try {
       popupWindow = window.open(
-        'about:blank',
+        targetUrl,
         'google_oauth_popup',
         `width=${width},height=${height},left=${left},top=${top},status=no,resizable=yes,scrollbars=yes`
       );
     } catch (e) {
-      console.warn('[AuthContext] Initial popup creation exception:', e);
+      console.warn('[AuthContext] Initial popup window.open exception:', e);
     }
 
-    if (popupWindow) {
-      try {
-        popupWindow.document.title = 'Connecting to Google...';
-        while (popupWindow.document.body.firstChild) {
-          popupWindow.document.body.removeChild(popupWindow.document.body.firstChild);
-        }
-        const container = popupWindow.document.createElement('div');
-        container.setAttribute('style', "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; margin: 0; background: #fafaf9; color: #1c1917; text-align: center; padding: 24px; box-sizing: border-box;");
-
-        const spinner = popupWindow.document.createElement('div');
-        spinner.setAttribute('style', 'width: 36px; height: 36px; border: 3px solid #e7e5e4; border-top-color: #1c1917; border-radius: 50%; animation: spin 0.8s linear infinite; margin-bottom: 16px;');
-
-        const heading = popupWindow.document.createElement('div');
-        heading.setAttribute('style', 'font-size: 16px; font-weight: 600; margin-bottom: 6px;');
-        heading.textContent = 'Opening Google Sign-In';
-
-        const desc = popupWindow.document.createElement('div');
-        desc.setAttribute('style', 'font-size: 13px; color: #78716c; max-width: 320px; line-height: 1.4;');
-        desc.textContent = 'Connecting to Google OAuth via Supabase. Please complete sign-in in this window.';
-
-        const style = popupWindow.document.createElement('style');
-        style.textContent = '@keyframes spin { to { transform: rotate(360deg); } }';
-
-        container.appendChild(spinner);
-        container.appendChild(heading);
-        container.appendChild(desc);
-        container.appendChild(style);
-        popupWindow.document.body.appendChild(container);
-      } catch {
-        // Safe to ignore document write if sandbox restricts
-      }
+    if (!popupWindow) {
+      const blockedMsg = 'Popup was blocked by your browser. Please click "Sign in in new window" below to continue.';
+      console.warn('[AuthContext]', blockedMsg);
+      setError(blockedMsg);
+      throw new Error('POPUP_BLOCKED');
     }
 
-    // Retrieve OAuth URL with skipBrowserRedirect: true to avoid redirecting the embedded preview
-    const { url, error: urlError, rawError } = await getGoogleOAuthUrl(customRedirectUri);
+    try {
+      popupWindow.focus();
+    } catch {}
 
-    if (urlError || !url) {
-      console.error('[AuthContext] Google OAuth initialization failed:', { error: urlError, raw: rawError });
-      if (popupWindow && !popupWindow.closed) {
-        try { popupWindow.close(); } catch {}
-      }
-      const msg = urlError || 'Failed to initiate Google sign-in';
-      setError(msg);
-      throw new Error(msg);
-    }
-
-    // Ensure fallback URL is stored so the UI can display direct button if needed
-    setPopupBlockedUrl(url);
-
-    // Direct the popup to Google OAuth URL (or provide explicit fallback if blocked)
-    const wasPopupBlocked = !popupWindow || popupWindow.closed;
-    if (!wasPopupBlocked) {
-      console.log('[AuthContext] Directing popup window to Google OAuth URL:', url);
-      try {
-        popupWindow.location.href = url;
-        popupWindow.focus();
-      } catch (e) {
-        console.warn('[AuthContext] Could not set popupWindow.location.href:', e);
-      }
-    } else {
-      console.warn('[AuthContext] Initial popup was blocked. Attempting direct window.open...');
-      let fallbackWin: Window | null = null;
-      try {
-        fallbackWin = window.open(url, '_blank');
-      } catch (err) {
-        console.warn('[AuthContext] Fallback window.open error:', err);
-      }
-
-      if (fallbackWin && !fallbackWin.closed) {
-        popupWindow = fallbackWin;
-      } else {
-        const blockedMsg = 'Popup was blocked by your browser. Please click "Sign in in new window" below to continue.';
-        console.warn('[AuthContext]', blockedMsg);
-        setError(blockedMsg);
-        throw new Error('POPUP_BLOCKED');
-      }
-    }
-
-    // Clean up any stale callback event in localStorage before starting
+    // Clean up any previous stale callback token in localStorage
     try {
       localStorage.removeItem('supabase_oauth_completed');
     } catch {}
 
-    // Await completion via multi-channel listener (postMessage, BroadcastChannel, localStorage, or polling)
+    // 3. Multi-channel listener for OAuth completion (postMessage, storage, BroadcastChannel, getSession)
     return new Promise<void>((resolve, reject) => {
       let isCompleted = false;
-      const startTime = Date.now();
       let pollInterval: any = null;
       let bc: BroadcastChannel | null = null;
       let authSub: any = null;
@@ -454,9 +562,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (authSub) {
           try { authSub.unsubscribe(); } catch {}
         }
+        activeOAuthAbortFn = null;
       };
 
-      const handleAuthSuccess = async (token?: string, profile?: UserProfile) => {
+      activeOAuthAbortFn = () => {
+        if (isCompleted) return;
+        isCompleted = true;
+        cleanup();
+        try {
+          if (popupWindow && !popupWindow.closed) {
+            popupWindow.close();
+          }
+        } catch {}
+        reject(new Error('Sign-in cancelled'));
+      };
+
+      const handleAuthSuccess = async (token?: string, profile?: UserProfile, refreshToken?: string) => {
         if (isCompleted) return;
         isCompleted = true;
         cleanup();
@@ -469,25 +590,93 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } catch {}
 
         try {
-          if (token) {
-            setStoredToken(token);
-          }
-          if (profile) {
-            setUser(profile);
-          } else if (token) {
-            const sync = await api.syncSupabaseUser(token);
-            setUser(sync.user);
-          } else {
-            const supabase = getSupabase();
-            if (supabase) {
+          clearAuthStorage();
+          api.logout();
+
+          let activeToken = token;
+          let authUser: any = null;
+          const supabase = getSupabase();
+          if (supabase) {
+            if (activeToken) {
+              try {
+                await supabase.auth.setSession({
+                  access_token: activeToken,
+                  refresh_token: refreshToken || ''
+                });
+              } catch (e) {
+                console.warn('[AuthContext] supabase setSession note:', e);
+              }
+              const { data } = await supabase.auth.getUser(activeToken);
+              authUser = data?.user;
+            } else {
               const { data: { session } } = await supabase.auth.getSession();
               if (session?.access_token) {
-                setStoredToken(session.access_token);
-                const sync = await api.syncSupabaseUser(session.access_token);
-                setUser(sync.user);
+                activeToken = session.access_token;
+                const { data } = await supabase.auth.getUser(activeToken);
+                authUser = data?.user;
               }
             }
           }
+
+          if (activeToken) {
+            setStoredToken(activeToken);
+          }
+
+          let activeUser: UserProfile | null = null;
+          if (activeToken) {
+            try {
+              const sync = await api.syncSupabaseUser(activeToken);
+              const activeEmail = authUser?.email || sync.user.email || '';
+              activeUser = {
+                ...sync.user,
+                id: authUser?.id || sync.user.id,
+                email: activeEmail,
+                role: isAuthorizedAdmin(activeEmail) ? 'admin' : (sync.user.role === 'admin' ? 'admin' : 'learner')
+              };
+            } catch (syncErr: any) {
+              console.warn('[AuthContext] syncSupabaseUser fallback in handleAuthSuccess:', syncErr);
+              const activeEmail = authUser?.email || profile?.email || '';
+              if (activeEmail || authUser || profile) {
+                const displayName = authUser?.user_metadata?.full_name || authUser?.user_metadata?.name || profile?.displayName || (activeEmail ? activeEmail.split('@')[0] : 'Learner');
+                const avatarUrl = authUser?.user_metadata?.avatar_url || authUser?.user_metadata?.picture || profile?.avatarUrl || '';
+                activeUser = {
+                  id: authUser?.id || profile?.id || 'usr-local',
+                  email: activeEmail,
+                  displayName,
+                  avatarUrl,
+                  learningLevel: profile?.learningLevel || 'Beginner',
+                  goals: profile?.goals || ['Speak English confidently'],
+                  motherTongue: profile?.motherTongue || 'English',
+                  learningLanguage: profile?.learningLanguage || 'English',
+                  preferredAILanguage: profile?.preferredAILanguage || 'English',
+                  scriptPreference: profile?.scriptPreference || 'romanized',
+                  conversationalStyle: profile?.conversationalStyle || 'natural',
+                  locale: profile?.locale || 'en-US',
+                  currentModule: profile?.currentModule || 'communication-mastery',
+                  role: isAuthorizedAdmin(activeEmail) ? 'admin' : (profile?.role === 'admin' ? 'admin' : 'learner'),
+                  isOnboarded: profile?.isOnboarded ?? false,
+                  createdAt: profile?.createdAt || new Date().toISOString(),
+                  updatedAt: new Date().toISOString()
+                };
+              } else {
+                throw syncErr;
+              }
+            }
+          } else if (profile) {
+            const activeEmail = authUser?.email || profile.email || '';
+            activeUser = {
+              ...profile,
+              id: authUser?.id || profile.id,
+              email: activeEmail,
+              role: isAuthorizedAdmin(activeEmail) ? 'admin' : (profile.role === 'admin' ? 'admin' : 'learner')
+            };
+          }
+
+          if (activeUser) {
+            setStoredUser(activeUser);
+            setUser(activeUser);
+          }
+
           clearError();
           setPopupBlockedUrl(null);
           try { localStorage.removeItem('supabase_oauth_completed'); } catch {}
@@ -516,23 +705,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         reject(new Error(errMsg));
       };
 
-      // 1. Listen for postMessage from popup callback
+      // Channel 1: postMessage from callback window
       const handlePopupMessage = (event: MessageEvent) => {
         if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
-          handleAuthSuccess(event.data.token, event.data.user);
+          handleAuthSuccess(event.data.token, event.data.user, event.data.refreshToken);
         } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
           handleAuthError(event.data.error || 'Authentication failed');
         }
       };
       window.addEventListener('message', handlePopupMessage);
 
-      // 2. Listen for localStorage cross-window synchronization (handles COOP severing)
+      // Channel 2: localStorage cross-window synchronization (unaffected by COOP window decoupling)
       const handleStorageEvent = (event: StorageEvent) => {
         if (event.key === 'supabase_oauth_completed' && event.newValue) {
           try {
             const parsed = JSON.parse(event.newValue);
             if (parsed.type === 'OAUTH_AUTH_SUCCESS') {
-              handleAuthSuccess(parsed.token, parsed.user);
+              handleAuthSuccess(parsed.token, parsed.user, parsed.refreshToken);
             } else if (parsed.type === 'OAUTH_AUTH_ERROR') {
               handleAuthError(parsed.error || 'Authentication failed');
             }
@@ -543,19 +732,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
       window.addEventListener('storage', handleStorageEvent);
 
-      // 3. Listen via BroadcastChannel across tabs/windows
+      // Channel 3: BroadcastChannel across tabs/windows
       try {
         bc = new BroadcastChannel('supabase_oauth_channel');
         bc.onmessage = (event) => {
           if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
-            handleAuthSuccess(event.data.token, event.data.user);
+            handleAuthSuccess(event.data.token, event.data.user, event.data.refreshToken);
           } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
             handleAuthError(event.data.error || 'Authentication failed');
           }
         };
       } catch {}
 
-      // 4. Listen via Supabase onAuthStateChange
+      // Channel 4: Supabase auth state change listener
       const supabase = getSupabase();
       if (supabase) {
         try {
@@ -568,8 +757,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } catch {}
       }
 
-      // 5. Periodic polling for session & popup status
-      let popupClosedGraceCount = 0;
+      // Channel 5: Polling fallback for storage and active session
       pollInterval = setInterval(async () => {
         if (isCompleted) return;
 
@@ -579,7 +767,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (storedEvent) {
             const parsed = JSON.parse(storedEvent);
             if (parsed.type === 'OAUTH_AUTH_SUCCESS') {
-              handleAuthSuccess(parsed.token, parsed.user);
+              handleAuthSuccess(parsed.token, parsed.user, parsed.refreshToken);
               return;
             } else if (parsed.type === 'OAUTH_AUTH_ERROR') {
               handleAuthError(parsed.error);
@@ -598,34 +786,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             }
           } catch {}
         }
+      }, 700);
 
-        // Grace period for popup closure:
-        // Cross-origin redirects (e.g. to accounts.google.com) trigger transient popupWindow.closed: true in Chromium!
-        // Never treat the popup as closed during the first 8 seconds.
-        const elapsed = Date.now() - startTime;
-        if (elapsed > 8000) {
-          let isClosed = false;
-          try {
-            isClosed = Boolean(popupWindow && popupWindow.closed);
-          } catch {
-            // Cross-origin access exception: popup is active on external domain
-            isClosed = false;
-          }
-
-          if (isClosed) {
-            popupClosedGraceCount++;
-            // Allow 2 polling ticks (2.4s) after closure detection to allow callback token storage to settle
-            if (popupClosedGraceCount >= 2) {
-              console.warn('[AuthContext] Google OAuth popup was closed by user after', elapsed, 'ms.');
-              handleAuthError('Google sign-in popup was closed. Click "Sign in in new window" below to try again.');
-            }
-          } else {
-            popupClosedGraceCount = 0;
-          }
-        }
-      }, 1200);
-
-      // Safety timeout after 10 minutes
+      // Safety timeout after 10 minutes (gives user plenty of time for 2FA / account selection)
       setTimeout(() => {
         if (!isCompleted) {
           console.warn('[AuthContext] Google OAuth sign-in timed out.');
@@ -635,24 +798,110 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const logout = async () => {
+  const logout = async (targetRedirect?: string) => {
     try {
+      const supabase = getSupabase();
+      if (supabase) {
+        await supabase.auth.signOut({ scope: 'global' });
+      }
       await signOutSupabase();
     } catch (e) {
       console.warn('Sign out error:', e);
     }
+
+    // Clear all Supabase internal session keys from localStorage & sessionStorage
+    try {
+      if (typeof localStorage !== 'undefined') {
+        Object.keys(localStorage).forEach(key => {
+          if (key.startsWith('sb-') || key.startsWith('cm_')) {
+            localStorage.removeItem(key);
+          }
+        });
+      }
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.clear();
+      }
+    } catch (e) {
+      console.warn('Error clearing storage on logout:', e);
+    }
+
+    clearAuthStorage();
     api.logout();
     setUser(null);
+
+    // Redirect directly to /login with clean state
+    if (typeof window !== 'undefined') {
+      const dest = typeof targetRedirect === 'string' ? targetRedirect : '/login';
+      window.location.href = dest;
+    }
   };
 
   const syncSessionToken = async (token: string): Promise<UserProfile> => {
+    // 1. Completely purge old cached user profile keys from localStorage
+    clearAuthStorage();
     setStoredToken(token);
-    const syncRes = await api.syncSupabaseUser(token);
-    setUser(syncRes.user);
-    if (syncRes.journeyState) {
-      window.dispatchEvent(new CustomEvent('journey:state-synced', { detail: syncRes.journeyState }));
+
+    const supabase = getSupabase();
+    let authUser: any = null;
+    let authUserEmail: string | null = null;
+    let authUserId: string | null = null;
+    if (supabase) {
+      try {
+        const { data } = await supabase.auth.getUser(token);
+        if (data?.user) {
+          authUser = data.user;
+          authUserEmail = authUser.email || null;
+          authUserId = authUser.id;
+        }
+      } catch (err) {
+        console.warn('Error fetching Supabase auth user in syncSessionToken:', err);
+      }
     }
-    return syncRes.user;
+
+    let activeUser: UserProfile;
+    try {
+      const syncRes = await api.syncSupabaseUser(token);
+      const activeEmail = authUserEmail || syncRes.user.email || '';
+      // Always overwrite the user state strictly with the freshly authenticated Supabase session user
+      activeUser = {
+        ...syncRes.user,
+        id: authUserId || syncRes.user.id,
+        email: activeEmail,
+        role: isAuthorizedAdmin(activeEmail) ? 'admin' : (syncRes.user.role === 'admin' ? 'admin' : 'learner')
+      };
+
+      if (syncRes.journeyState) {
+        window.dispatchEvent(new CustomEvent('journey:state-synced', { detail: syncRes.journeyState }));
+      }
+    } catch (syncErr) {
+      console.warn('[AuthContext] syncSupabaseUser fallback in syncSessionToken:', syncErr);
+      const activeEmail = authUserEmail || '';
+      const displayName = authUser?.user_metadata?.full_name || authUser?.user_metadata?.name || (activeEmail ? activeEmail.split('@')[0] : 'Learner');
+      const avatarUrl = authUser?.user_metadata?.avatar_url || authUser?.user_metadata?.picture || '';
+      activeUser = {
+        id: authUserId || `usr-${Date.now()}`,
+        email: activeEmail,
+        displayName,
+        avatarUrl,
+        learningLevel: 'Beginner',
+        goals: ['Speak English confidently'],
+        motherTongue: 'English',
+        learningLanguage: 'English',
+        preferredAILanguage: 'English',
+        scriptPreference: 'romanized',
+        conversationalStyle: 'natural',
+        locale: 'en-US',
+        currentModule: 'communication-mastery',
+        role: isAuthorizedAdmin(activeEmail) ? 'admin' : 'learner',
+        isOnboarded: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+    }
+
+    setStoredUser(activeUser);
+    setUser(activeUser);
+    return activeUser;
   };
 
   const continueAsGuest = () => {
@@ -662,11 +911,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       displayName: 'Guest Learner',
       learningLevel: 'Beginner',
       goals: ['Speak English confidently', 'Improve conversations'],
-      motherTongue: 'Telugu',
+      motherTongue: 'English',
       learningLanguage: 'English',
-      preferredAILanguage: 'Telugu (Tenglish)',
+      preferredAILanguage: 'English',
       scriptPreference: 'romanized',
       conversationalStyle: 'natural',
+      role: 'learner',
       isOnboarded: true,
       isGuest: true,
       createdAt: new Date().toISOString(),
@@ -687,17 +937,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const completeOnboarding = async (
-    level: LearningLevel,
-    goals: CommunicationGoal[],
+    levelOrPayload: LearningLevel | import('../types').OnboardingPayload,
+    goals?: CommunicationGoal[],
     motherTongue?: string,
     learningLanguage?: string,
     preferredAILanguage?: string,
     scriptPreference?: import('../types').ScriptPreference,
     conversationalStyle?: import('../types').ConversationalStyle
   ) => {
+    if (typeof levelOrPayload === 'object' && levelOrPayload !== null) {
+      await updateProfile({
+        learningLevel: levelOrPayload.learningLevel || 'Intermediate',
+        goals: levelOrPayload.goals || ['Structure thoughts clearly'],
+        motherTongue: levelOrPayload.motherTongue || 'Telugu',
+        learningLanguage: levelOrPayload.learningLanguage || 'English',
+        preferredAILanguage: levelOrPayload.preferredAILanguage || 'Telugu (Tenglish)',
+        scriptPreference: levelOrPayload.scriptPreference || 'romanized',
+        conversationalStyle: levelOrPayload.conversationalStyle || 'natural',
+        isOnboarded: true
+      });
+      return;
+    }
+
+    const finalLevel: LearningLevel = typeof levelOrPayload === 'string' ? levelOrPayload : 'Intermediate';
     await updateProfile({
-      learningLevel: level,
-      goals,
+      learningLevel: finalLevel,
+      goals: goals || ['Structure thoughts clearly'],
       motherTongue: motherTongue || 'Telugu',
       learningLanguage: learningLanguage || 'English',
       preferredAILanguage: preferredAILanguage || motherTongue || 'Telugu (Tenglish)',
@@ -722,6 +987,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         login,
         signup,
         loginWithGoogle,
+        cancelGoogleLogin,
         logout,
         updateProfile,
         completeOnboarding,

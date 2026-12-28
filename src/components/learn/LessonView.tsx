@@ -269,26 +269,26 @@ export const LessonView: React.FC<LessonViewProps> = ({
   };
 
   return (
-    <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8 space-y-8 pb-24 text-slate-900">
+    <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8 space-y-8 pb-24 text-slate-900 dark:text-zinc-100">
       {/* Top Breadcrumb Bar */}
-      <div className="flex items-center justify-between border-b border-slate-200 pb-4">
+      <div className="flex items-center justify-between border-b border-slate-200 dark:border-zinc-800 pb-4">
         <button
           onClick={onBack}
-          className="inline-flex items-center gap-2 text-sm font-semibold text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+          className="inline-flex items-center gap-2 text-xs font-mono font-bold text-slate-600 dark:text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer"
         >
-          <ArrowLeft className="h-4 w-4 text-slate-600" />
+          <ArrowLeft className="h-4 w-4" />
           <span>Back to {module.title}</span>
         </button>
 
         <div className="flex items-center gap-2">
           {isCompleted ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800 border border-emerald-200">
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
               <span>Lesson Completed</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700 border border-slate-200">
-              <Clock className="h-3.5 w-3.5 text-slate-500" />
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-zinc-800 px-3 py-1 text-xs font-mono font-bold text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700">
+              <Clock className="h-3.5 w-3.5 text-slate-500 dark:text-zinc-400" />
               <span>In Progress</span>
             </span>
           )}
@@ -298,93 +298,93 @@ export const LessonView: React.FC<LessonViewProps> = ({
       {/* Lesson Header */}
       <div className="space-y-3">
         {/* Metadata Pills */}
-        <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold">
-          <span className="inline-flex items-center px-3 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-800">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono font-bold">
+          <span className="inline-flex items-center px-3 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200">
             {module.levelName || module.level || `Level ${targetLevelNumber} - Foundations`}
           </span>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-800">
-            <Clock className="h-3.5 w-3.5 text-slate-600" />
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200">
+            <Clock className="h-3.5 w-3.5 text-slate-500 dark:text-zinc-400" />
             <span>{lesson.estimatedMinutes || 8} min deep dive</span>
           </span>
           {lesson.keyFramework && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-900">
-              <span className="font-normal text-amber-800">Framework:</span>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300">
+              <span className="font-normal text-amber-700 dark:text-amber-400">Framework:</span>
               <span className="font-bold">{lesson.keyFramework}</span>
             </span>
           )}
         </div>
 
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+        <h1 className="text-2xl sm:text-4xl font-display font-extrabold tracking-tight text-slate-900 dark:text-zinc-50">
           {lesson.title}
         </h1>
 
-        <p className="text-base text-slate-700 leading-relaxed font-normal max-w-3xl">
+        <p className="text-base sm:text-lg text-slate-600 dark:text-zinc-300 leading-relaxed font-normal max-w-3xl">
           {lesson.summary}
         </p>
       </div>
 
       {/* THE FUNDAMENTAL TRUTH Callout */}
-      <div className="bg-slate-50 rounded-2xl border border-slate-200 p-6 sm:p-7 space-y-4 shadow-sm">
+      <div className="bg-amber-500/10 dark:bg-amber-500/10 rounded-2xl border border-amber-500/30 p-6 sm:p-7 space-y-4 shadow-sm backdrop-blur-xs">
         <div className="flex items-start gap-4">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-800 border border-amber-200">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30">
             <Quote className="h-5 w-5" />
           </div>
           <div className="space-y-2 flex-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-amber-700">
+              <span className="text-xs font-mono font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
                 The Fundamental Truth
               </span>
               {lesson.keyFramework && (
-                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-white text-slate-800 border border-slate-200">
+                <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-md bg-white dark:bg-zinc-900 text-slate-800 dark:text-zinc-200 border border-slate-200 dark:border-zinc-800">
                   {lesson.keyFramework}
                 </span>
               )}
             </div>
-            <p className="text-lg sm:text-xl font-serif italic text-slate-900 leading-snug">
+            <p className="text-lg sm:text-xl font-serif italic text-slate-900 dark:text-zinc-50 leading-snug">
               "{fundamentalTruth}"
             </p>
           </div>
         </div>
 
         {lesson.psychologicalFocus && (
-          <div className="border-t border-slate-200 pt-3.5 flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-slate-900 font-semibold">
+          <div className="border-t border-amber-500/20 pt-3.5 flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-slate-900 dark:text-zinc-100 font-bold">
               Psychological Focus:
             </span>
-            <span className="text-slate-700">
+            <span className="text-slate-700 dark:text-zinc-300">
               {lesson.psychologicalFocus}
             </span>
           </div>
         )}
       </div>
 
-      {/* All 8 Core Sections - Matching Curriculum List Item Card Style */}
-      <div>
+      {/* All 8 Core Sections - Bento Card Style */}
+      <div className="space-y-4">
         {sections.map((section, idx) => {
           const isPracticeSec = section.type === 'practice' || idx === 7;
           return (
             <div
               key={section.id || idx}
-              className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-6 mb-4 space-y-4"
+              className="bg-white dark:bg-zinc-900/90 rounded-2xl border border-slate-200/90 dark:border-zinc-800 shadow-sm p-6 sm:p-7 space-y-4"
             >
-              {/* Section Header with Minimal Muted Pill */}
-              <div className="space-y-1.5">
+              {/* Section Header */}
+              <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-0.5 text-xs font-semibold text-slate-800 border border-slate-200">
+                  <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-100 dark:bg-zinc-800 px-2.5 py-1 text-xs font-mono font-bold text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700">
                     <span>Section {idx + 1} of {sections.length}</span>
-                    <span className="text-slate-400">·</span>
+                    <span className="text-slate-400 dark:text-zinc-600">·</span>
                     <span className="capitalize">{section.type.replace(/_/g, ' ')}</span>
                   </span>
                 </div>
 
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-lg sm:text-xl font-display font-bold text-slate-900 dark:text-zinc-50">
                   {section.title}
                 </h2>
               </div>
 
               {/* Section Main Content */}
               {section.content && (
-                <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed font-normal">
+                <p className="text-sm sm:text-base text-slate-700 dark:text-zinc-300 whitespace-pre-line leading-relaxed font-normal">
                   {section.content}
                 </p>
               )}
@@ -392,7 +392,7 @@ export const LessonView: React.FC<LessonViewProps> = ({
               {/* Dialogue Showcase (If present) */}
               {section.dialogue && section.dialogue.length > 0 && (
                 <div className="space-y-3 pt-2">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-600 block">
+                  <span className="text-xs font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400 block">
                     Dialogue in Context
                   </span>
                   <div className="grid gap-3">
@@ -405,38 +405,38 @@ export const LessonView: React.FC<LessonViewProps> = ({
                           key={dIdx}
                           className={`rounded-xl p-4 border space-y-2 ${
                             isWeak
-                              ? 'bg-rose-50 border-rose-200'
-                              : 'bg-emerald-50 border-emerald-200'
+                              ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/60'
+                              : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/60'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                            <span className="text-xs font-bold text-slate-900 dark:text-zinc-100 flex items-center gap-1.5">
                               {isWeak ? (
-                                <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                                <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
                               ) : (
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                               )}
                               <span>{d.speaker}</span>
                               {d.role && (
-                                <span className="text-xs font-normal text-slate-600">
+                                <span className="text-xs font-normal text-slate-500 dark:text-zinc-400">
                                   ({d.role})
                                 </span>
                               )}
                             </span>
                             {d.tone && (
-                              <span className="text-xs font-medium px-2 py-0.5 rounded-md bg-white text-slate-700 border border-slate-200">
+                              <span className="text-xs font-mono font-medium px-2 py-0.5 rounded-md bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-800">
                                 Tone: {d.tone}
                               </span>
                             )}
                           </div>
 
-                          <p className="text-sm text-slate-800 font-medium italic leading-relaxed">
+                          <p className="text-sm text-slate-800 dark:text-zinc-200 font-medium italic leading-relaxed">
                             "{d.text}"
                           </p>
 
                           {d.critique && (
-                            <div className="pt-2 border-t border-slate-200 text-xs text-slate-700">
-                              <strong className={isWeak ? 'text-rose-800' : 'text-emerald-800'}>
+                            <div className="pt-2 border-t border-slate-200/80 dark:border-zinc-800 text-xs text-slate-700 dark:text-zinc-300">
+                              <strong className={isWeak ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}>
                                 {isWeak ? 'Critique: ' : 'Why It Works: '}
                               </strong>
                               <span>{d.critique}</span>
@@ -451,12 +451,12 @@ export const LessonView: React.FC<LessonViewProps> = ({
 
               {/* Key Takeaway Box */}
               {section.takeaway && (
-                <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 text-slate-800 space-y-1">
-                  <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-800">
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 text-slate-800 dark:text-zinc-200 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-mono font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>Key Takeaway</span>
                   </div>
-                  <p className="text-sm leading-relaxed text-slate-800 font-medium">
+                  <p className="text-sm leading-relaxed text-slate-800 dark:text-zinc-200 font-medium">
                     {section.takeaway}
                   </p>
                 </div>
@@ -464,12 +464,12 @@ export const LessonView: React.FC<LessonViewProps> = ({
 
               {/* Psychological Insight Box */}
               {section.psychologicalInsight && (
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-slate-800 space-y-1">
-                  <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-900">
-                    <Brain className="w-3.5 h-3.5 text-slate-700" />
+                <div className="rounded-xl bg-slate-50 dark:bg-zinc-950/50 border border-slate-200 dark:border-zinc-800 p-4 text-slate-800 dark:text-zinc-200 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-mono font-bold uppercase tracking-wider text-slate-900 dark:text-zinc-100">
+                    <Brain className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                     <span>Psychological Insight</span>
                   </div>
-                  <p className="text-sm leading-relaxed text-slate-700">
+                  <p className="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
                     {section.psychologicalInsight}
                   </p>
                 </div>
@@ -481,7 +481,7 @@ export const LessonView: React.FC<LessonViewProps> = ({
                   <button
                     type="button"
                     onClick={handleStartPractice}
-                    className="inline-flex items-center gap-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white px-5 py-2.5 text-xs font-bold uppercase tracking-wider active:scale-95 transition-all shadow-sm cursor-pointer"
+                    className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white px-5 py-2.5 text-xs font-mono font-bold uppercase tracking-wider active:scale-95 transition-all shadow-md shadow-indigo-500/20 cursor-pointer"
                   >
                     <span>Start Practice for this Lesson</span>
                     <ArrowRight className="w-4 h-4" />
@@ -496,40 +496,40 @@ export const LessonView: React.FC<LessonViewProps> = ({
       {/* Realistic Communication Comparison (if specified on lesson) */}
       {lesson.realisticExample && (
         <div className="space-y-4">
-          <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-amber-600" />
+          <h2 className="text-lg font-display font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-amber-500" />
             <span>Realistic Contrast in Action</span>
           </h2>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs font-medium text-slate-800">
-            <strong>Context:</strong> {lesson.realisticExample.context}
+          <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 text-xs font-medium text-slate-800 dark:text-zinc-200">
+            <strong className="font-bold text-slate-900 dark:text-zinc-100">Context:</strong> {lesson.realisticExample.context}
           </div>
 
           <div className="grid md:grid-cols-2 gap-4">
             {/* Weak / Unconscious */}
-            <div className="rounded-xl border border-rose-200 bg-rose-50 p-5 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-bold text-rose-800 uppercase tracking-wider">
-                <AlertTriangle className="h-4 w-4 text-rose-600" />
+            <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-5 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-mono font-bold text-rose-700 dark:text-rose-400 uppercase tracking-wider">
+                <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
                 <span>Unconscious / Weak Delivery</span>
               </div>
-              <p className="text-xs sm:text-sm text-slate-800 italic leading-relaxed">
+              <p className="text-xs sm:text-sm text-slate-800 dark:text-zinc-200 italic leading-relaxed">
                 "{lesson.realisticExample.weakResponse}"
               </p>
-              <div className="border-t border-rose-200 pt-2.5 text-xs text-rose-800">
+              <div className="border-t border-rose-200 dark:border-rose-900/60 pt-2.5 text-xs text-rose-800 dark:text-rose-300">
                 <strong>Critique:</strong> {lesson.realisticExample.critique}
               </div>
             </div>
 
             {/* Strong / Mastered */}
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 uppercase tracking-wider">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 p-5 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 <span>Mastered / Conscious Delivery</span>
               </div>
-              <p className="text-xs sm:text-sm text-slate-900 font-medium leading-relaxed">
+              <p className="text-xs sm:text-sm text-slate-900 dark:text-zinc-100 font-medium leading-relaxed">
                 "{lesson.realisticExample.strongResponse}"
               </p>
-              <div className="border-t border-emerald-200 pt-2.5 text-xs text-emerald-800">
+              <div className="border-t border-emerald-200 dark:border-emerald-900/60 pt-2.5 text-xs text-emerald-800 dark:text-emerald-300">
                 <strong>Why It Works:</strong> {lesson.realisticExample.breakdown}
               </div>
             </div>
@@ -538,17 +538,17 @@ export const LessonView: React.FC<LessonViewProps> = ({
       )}
 
       {/* Prominent Direct Bottom CTA: 'Start Practice for this Lesson' */}
-      <div className="bg-slate-50 rounded-2xl border border-slate-200 p-6 sm:p-7 space-y-4 shadow-sm">
+      <div className="rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-indigo-950 via-slate-900 to-indigo-950 p-6 sm:p-8 text-white shadow-xl shadow-indigo-950/40">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800 border border-amber-200">
-              <Target className="w-3.5 h-3.5 text-amber-700" />
+            <div className="inline-flex items-center gap-1.5 rounded-md bg-amber-400/20 px-2.5 py-0.5 text-xs font-mono font-bold text-amber-300 border border-amber-400/30">
+              <Target className="w-3.5 h-3.5 text-amber-300" />
               <span>Practice Application</span>
             </div>
-            <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+            <h3 className="text-xl sm:text-2xl font-display font-extrabold tracking-tight text-white">
               Ready to test this lesson in the Practice Tab?
             </h3>
-            <p className="text-sm text-slate-600 max-w-xl leading-relaxed">
+            <p className="text-sm text-slate-300 max-w-xl leading-relaxed">
               Step directly into the 3 sequential mandatory exercises tailored to this lesson. Speak or type your response, and receive instant diagnostic scoring and psychological feedback.
             </p>
           </div>
@@ -557,7 +557,7 @@ export const LessonView: React.FC<LessonViewProps> = ({
             id="start-practice-for-this-lesson-btn"
             type="button"
             onClick={handleStartPractice}
-            className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center gap-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white px-6 py-3.5 text-xs font-bold uppercase tracking-wider active:scale-95 transition-all shadow-sm cursor-pointer"
+            className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-amber-200 text-slate-950 px-6 py-3.5 text-xs font-mono font-bold uppercase tracking-wider active:scale-95 hover:scale-105 transition-all shadow-md shadow-amber-500/20 cursor-pointer"
           >
             <span>Start Practice for this Lesson</span>
             <ArrowRight className="w-4 h-4" />
@@ -566,10 +566,10 @@ export const LessonView: React.FC<LessonViewProps> = ({
       </div>
 
       {/* Completion & Navigation Footer */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 border-t border-slate-200 pt-6">
+      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 border-t border-slate-200 dark:border-zinc-800 pt-6">
         <button
           onClick={onBack}
-          className="text-sm font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+          className="text-sm font-mono font-bold text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 cursor-pointer"
         >
           ← Back to Curriculum
         </button>
@@ -580,20 +580,20 @@ export const LessonView: React.FC<LessonViewProps> = ({
               id="lesson-complete-btn"
               disabled={isMarking}
               onClick={handleComplete}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white px-6 py-3 text-xs font-bold uppercase tracking-wider transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-6 py-3 text-xs font-mono font-bold uppercase tracking-wider transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
             >
               <CheckCircle2 className="h-4 w-4" />
               <span>{isMarking ? 'Saving Progress...' : 'Mark Lesson as Completed'}</span>
             </button>
           ) : (
             <div className="flex items-center gap-3">
-              <span className="text-xs font-semibold text-emerald-700 flex items-center gap-1">
+              <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
                 <CheckCircle2 className="h-4 w-4" /> Lesson Finished
               </span>
               {onNextLesson && (
                 <button
                   onClick={onNextLesson}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-stone-900 text-white px-5 py-2.5 text-xs font-bold uppercase tracking-wider hover:bg-stone-800 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 text-xs font-mono font-bold uppercase tracking-wider transition-colors cursor-pointer"
                 >
                   <span>Next Lesson</span>
                   <ArrowRight className="h-3.5 w-3.5" />

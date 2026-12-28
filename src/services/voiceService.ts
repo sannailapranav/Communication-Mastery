@@ -17,6 +17,7 @@ class VoiceEngine {
   private isSpeaking: boolean = false;
   private isInitialized: boolean = false;
   private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private speechRate: number = 1.0;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -27,6 +28,37 @@ class VoiceEngine {
         };
       }
     }
+  }
+
+  public setSpeechRate(rate: number): void {
+    this.speechRate = Math.max(0.5, Math.min(2.0, rate));
+  }
+
+  public getSpeechRate(): number {
+    return this.speechRate;
+  }
+
+  public getVoices(): SpeechSynthesisVoice[] {
+    if (typeof window !== 'undefined' && (!this.voices || this.voices.length === 0)) {
+      this.initVoices();
+    }
+    return this.voices;
+  }
+
+  public getSelectedVoice(): SpeechSynthesisVoice | null {
+    if (!this.selectedVoice) {
+      this.selectedVoice = this.pickBestVoice();
+    }
+    return this.selectedVoice;
+  }
+
+  public setSelectedVoice(voiceName: string): boolean {
+    const match = this.getVoices().find(v => v.name === voiceName);
+    if (match) {
+      this.selectedVoice = match;
+      return true;
+    }
+    return false;
   }
 
   private initVoices() {
@@ -102,7 +134,7 @@ class VoiceEngine {
     }
 
     const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.rate = 1.0;
+    utterance.rate = this.speechRate;
     utterance.pitch = 1.0;
 
     let targetVoice: SpeechSynthesisVoice | null = null;
